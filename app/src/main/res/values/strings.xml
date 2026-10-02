@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Gabriel AutoClicker</string>
+    <string name="accessibility_description">Permite mostrar un control flotante y realizar toques automáticos configurables entre 1 y 50 ms.</string>
+</resources>
