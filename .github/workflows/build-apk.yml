@@ -23,27 +23,18 @@ jobs:
         uses: android-actions/setup-android@v3
 
       - name: Install Android SDK 35
-        run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Restore source tree
-        run: |
-          mkdir -p build-src
-          base64 -d source/GabrielAutoClicker_v1_source.zip.b64 > build-src/source.zip
-          unzip -q build-src/source.zip -d build-src
-
       - name: Build debug APK
-        working-directory: build-src/GabrielAutoClicker
         run: gradle :app:assembleDebug --stacktrace
 
       - name: Rename APK
-        run: |
-          cp build-src/GabrielAutoClicker/app/build/outputs/apk/debug/app-debug.apk GabrielAutoClicker-v1-debug.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk GabrielAutoClicker-v1-debug.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
