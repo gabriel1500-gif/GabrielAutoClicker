@@ -30,6 +30,7 @@ public class AutoClickAccessibilityService extends AccessibilityService {
     private static final String KEY_HAS_TARGET = "has_target";
     private static final String KEY_TARGET_ENABLED = "target_enabled";
 
+    private static final int MAX_BATCH_WINDOW_MS = 80;
     private static volatile AutoClickAccessibilityService instance;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -55,12 +56,14 @@ public class AutoClickAccessibilityService extends AccessibilityService {
     private int durationSeconds = 0;
     private boolean running;
     private boolean controlsVisible;
-    private boolean gestureInFlight;
+    private boolean batchInFlight;
     private long stopAtUptime;
     private long rateWindowStart;
-    private int attemptsThisWindow;
-    private int completedThisWindow;
-    private long totalCompleted;
+    private int attemptedThisWindow;
+    private int injectedThisWindow;
+    private long totalInjected;
+    private long currentBatchStart;
+    private int currentBatchCount;
 
     public static AutoClickAccessibilityService getInstance() { return instance; }
 
@@ -122,7 +125,7 @@ public class AutoClickAccessibilityService extends AccessibilityService {
         bubble.setTextSize(18);
         bubble.setGravity(Gravity.CENTER);
         bubble.setTypeface(null, 1);
-        bubble.setBackground(circle(Color.argb(235,103,58,183), Color.argb(255,180,140,255), 2));
+        bubble.setBackground(circle(Color.argb(235, 103, 58, 183), Color.argb(255, 180, 140, 255), 2));
 
         bubbleParams = overlayParams(dp(48), dp(48), true);
         bubbleParams.gravity = Gravity.TOP | Gravity.START;
@@ -136,20 +139,25 @@ public class AutoClickAccessibilityService extends AccessibilityService {
         panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(14), dp(12), dp(14), dp(12));
-        panel.setBackground(roundRect(Color.argb(242,20,20,27), 22, Color.argb(255,110,65,190), 1));
+        panel.setBackground(roundRect(Color.argb(242, 20, 20, 27), 22, Color.argb(255, 110, 65, 190), 1));
         panel.setVisibility(View.GONE);
 
-        TextView title = new TextView(this);
-        title.setText("Gabriel AutoClicker");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(17);
+        TextView title = label("Gabriel AutoClicker v1.2", 17, Color.WHITE);
         title.setTypeface(null, 1);
         panel.addView(title);
 
-        intervalText = new TextView(this);
-        intervalText.setTextColor(Color.rgb(205,190,255));
-        intervalText.setTextSize(15);
-        intervalText.setPadding(0, dp(8), 0, dp(2));
+        targetButton = wideButton("QUITAR OBJETIVO");
+        targetButton.setOnClickListener(v -> toggleTarget());
+        LinearLayout.LayoutParams targetLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+        targetLp.topMargin = dp(8);
+        panel.addView(targetButton, targetLp);
+
+        TextView dragHint = label("Mové ⊕ manteniéndolo presionado y arrastrando.", 12, Color.rgb(185,185,195));
+        dragHint.setPadding(0, dp(6), 0, dp(4));
+        panel.addView(dragHint);
+
+        intervalText = label("", 15, Color.rgb(205,190,255));
+        intervalText.setPadding(0, dp(6), 0, dp(2));
         panel.addView(intervalText);
 
         intervalSeek = new SeekBar(this);
@@ -169,19 +177,16 @@ public class AutoClickAccessibilityService extends AccessibilityService {
         intervalRow.setGravity(Gravity.CENTER_VERTICAL);
         Button minus = smallButton("−");
         minus.setOnClickListener(v -> setIntervalMs(intervalMs - 1));
-        intervalRow.addView(minus, new LinearLayout.LayoutParams(dp(52), dp(42)));
+        intervalRow.addView(minus, new LinearLayout.LayoutParams(dp(52), dp(40)));
         addSpacer(intervalRow, 8);
         Button plus = smallButton("+");
         plus.setOnClickListener(v -> setIntervalMs(intervalMs + 1));
-        intervalRow.addView(plus, new LinearLayout.LayoutParams(dp(52), dp(42)));
-        TextView range = label("  1–50 ms", 13, Color.LTGRAY);
-        intervalRow.addView(range);
+        intervalRow.addView(plus, new LinearLayout.LayoutParams(dp(52), dp(40)));
+        intervalRow.addView(label("  1–50 ms", 13, Color.LTGRAY));
         panel.addView(intervalRow);
 
-        durationText = new TextView(this);
-        durationText.setTextColor(Color.rgb(205,190,255));
-        durationText.setTextSize(15);
-        durationText.setPadding(0, dp(12), 0, dp(2));
+        durationText = label("", 15, Color.rgb(205,190,255));
+        durationText.setPadding(0, dp(10), 0, dp(2));
         panel.addView(durationText);
 
         durationSeek = new SeekBar(this);
@@ -202,23 +207,17 @@ public class AutoClickAccessibilityService extends AccessibilityService {
         Button durationMinus = smallButton("−1s");
         durationMinus.setTextSize(12);
         durationMinus.setOnClickListener(v -> setDurationSeconds(durationSeconds - 1));
-        durationRow.addView(durationMinus, new LinearLayout.LayoutParams(dp(62), dp(42)));
+        durationRow.addView(durationMinus, new LinearLayout.LayoutParams(dp(62), dp(40)));
         addSpacer(durationRow, 6);
         Button durationPlus = smallButton("+1s");
         durationPlus.setTextSize(12);
         durationPlus.setOnClickListener(v -> setDurationSeconds(durationSeconds + 1));
-        durationRow.addView(durationPlus, new LinearLayout.LayoutParams(dp(62), dp(42)));
+        durationRow.addView(durationPlus, new LinearLayout.LayoutParams(dp(62), dp(40)));
         addSpacer(durationRow, 6);
         Button unlimited = smallButton("∞");
         unlimited.setOnClickListener(v -> setDurationSeconds(0));
-        durationRow.addView(unlimited, new LinearLayout.LayoutParams(dp(50), dp(42)));
+        durationRow.addView(unlimited, new LinearLayout.LayoutParams(dp(50), dp(40)));
         panel.addView(durationRow);
-
-        targetButton = wideButton("QUITAR");
-        targetButton.setOnClickListener(v -> toggleTarget());
-        LinearLayout.LayoutParams targetLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
-        targetLp.topMargin = dp(10);
-        panel.addView(targetButton, targetLp);
 
         startStopButton = wideButton("INICIAR");
         startStopButton.setOnClickListener(v -> {
@@ -229,17 +228,14 @@ public class AutoClickAccessibilityService extends AccessibilityService {
         startLp.topMargin = dp(8);
         panel.addView(startStopButton, startLp);
 
-        rateText = new TextView(this);
-        rateText.setText("Arrastrá ⊕ directamente para moverlo.");
-        rateText.setTextColor(Color.rgb(175,175,185));
-        rateText.setTextSize(12);
+        rateText = label("Listo.", 12, Color.rgb(175,175,185));
         rateText.setPadding(0, dp(8), 0, 0);
         panel.addView(rateText);
 
         panelParams = overlayParams(dp(304), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         panelParams.gravity = Gravity.TOP | Gravity.START;
         panelParams.x = dp(58);
-        panelParams.y = dp(145);
+        panelParams.y = dp(110);
         wm.addView(panel, panelParams);
         makePanelDraggableByTitle(title);
         refreshIntervalText();
@@ -248,14 +244,16 @@ public class AutoClickAccessibilityService extends AccessibilityService {
 
     private void createTarget() {
         if (target != null || wm == null) return;
+
         target = new TextView(this);
         target.setText("⊕");
-        target.setTextSize(34);
-        target.setTextColor(Color.rgb(255,95,95));
+        target.setTextSize(38);
+        target.setTextColor(Color.WHITE);
         target.setGravity(Gravity.CENTER);
-        target.setBackground(circle(Color.argb(70,255,80,80), Color.argb(240,255,110,110), 2));
+        target.setClickable(true);
+        target.setBackground(circle(Color.argb(150, 220, 45, 65), Color.argb(255, 255, 180, 190), 2));
 
-        int size = dp(52);
+        int size = dp(64);
         targetParams = overlayParams(size, size, true);
         targetParams.gravity = Gravity.TOP | Gravity.START;
 
@@ -266,6 +264,7 @@ public class AutoClickAccessibilityService extends AccessibilityService {
             targetParams.x = getResources().getDisplayMetrics().widthPixels / 2 - size / 2;
             targetParams.y = getResources().getDisplayMetrics().heightPixels / 2 - size / 2;
         }
+
         clampToScreen(targetParams);
         wm.addView(target, targetParams);
         makeTargetDraggable();
@@ -276,7 +275,9 @@ public class AutoClickAccessibilityService extends AccessibilityService {
 
     private void toggleTarget() {
         if (running) return;
+
         if (target != null) {
+            saveTargetCenter();
             removeView(target);
             target = null;
             targetParams = null;
@@ -285,67 +286,80 @@ public class AutoClickAccessibilityService extends AccessibilityService {
         } else {
             if (prefs != null) prefs.edit().putBoolean(KEY_TARGET_ENABLED, true).apply();
             createTarget();
-            if (rateText != null) rateText.setText("Arrastrá ⊕ directamente para moverlo.");
+            if (rateText != null) rateText.setText("Objetivo agregado. Arrastralo directamente.");
         }
         refreshTargetButton();
     }
 
     private void refreshTargetButton() {
-        if (targetButton == null) return;
-        targetButton.setText(target == null ? "AGREGAR OBJETIVO" : "QUITAR");
-        if (startStopButton != null && !running) startStopButton.setEnabled(target != null);
+        if (targetButton != null) {
+            targetButton.setText(target == null ? "AGREGAR OBJETIVO" : "QUITAR OBJETIVO");
+        }
+        if (startStopButton != null && !running) {
+            startStopButton.setEnabled(target != null);
+        }
     }
 
     private void startClicking() {
         if (target == null || targetParams == null || running) return;
+
         saveTargetCenter();
         running = true;
-        gestureInFlight = false;
-        totalCompleted = 0;
-        attemptsThisWindow = 0;
-        completedThisWindow = 0;
+        batchInFlight = false;
+        totalInjected = 0;
+        attemptedThisWindow = 0;
+        injectedThisWindow = 0;
         rateWindowStart = SystemClock.uptimeMillis();
         stopAtUptime = durationSeconds > 0
                 ? SystemClock.uptimeMillis() + durationSeconds * 1000L
                 : 0L;
 
         setTargetTouchable(false);
-        target.setAlpha(0.55f);
+        target.setAlpha(0.45f);
         startStopButton.setText("DETENER");
         targetButton.setEnabled(false);
         intervalSeek.setEnabled(false);
         durationSeek.setEnabled(false);
-        rateText.setText(durationSeconds == 0 ? "Ejecutando…" : "Ejecutando durante " + durationSeconds + " s…");
+        if (rateText != null) {
+            rateText.setText(durationSeconds == 0
+                    ? "Ejecutando…"
+                    : "Ejecutando durante " + durationSeconds + " s…");
+        }
 
-        handler.removeCallbacks(nextTapRunnable);
-        handler.post(nextTapRunnable);
+        handler.removeCallbacks(dispatchBatchRunnable);
+        handler.post(dispatchBatchRunnable);
     }
 
     private void stopClicking(String message) {
         running = false;
-        handler.removeCallbacks(nextTapRunnable);
-        gestureInFlight = false;
+        handler.removeCallbacks(dispatchBatchRunnable);
+        batchInFlight = false;
         stopAtUptime = 0L;
+
         if (startStopButton != null) startStopButton.setText("INICIAR");
         if (targetButton != null) targetButton.setEnabled(true);
         if (intervalSeek != null) intervalSeek.setEnabled(true);
         if (durationSeek != null) durationSeek.setEnabled(true);
+
         if (target != null) {
             setTargetTouchable(true);
             target.setAlpha(1f);
         }
-        if (rateText != null) rateText.setText(message + " · total: " + totalCompleted + " toques");
+
+        if (rateText != null) {
+            rateText.setText(message + " · inyectados: " + totalInjected);
+        }
         refreshTargetButton();
     }
 
-    private final Runnable nextTapRunnable = new Runnable() {
+    private final Runnable dispatchBatchRunnable = new Runnable() {
         @Override public void run() {
-            dispatchNextTap();
+            dispatchBatch();
         }
     };
 
-    private void dispatchNextTap() {
-        if (!running || gestureInFlight || targetParams == null) return;
+    private void dispatchBatch() {
+        if (!running || batchInFlight || targetParams == null) return;
 
         long now = SystemClock.uptimeMillis();
         if (stopAtUptime > 0 && now >= stopAtUptime) {
@@ -353,68 +367,101 @@ public class AutoClickAccessibilityService extends AccessibilityService {
             return;
         }
 
+        int maxStrokes = Math.max(1, GestureDescription.getMaxStrokeCount());
+        int batchCount = Math.max(1, MAX_BATCH_WINDOW_MS / intervalMs);
+        batchCount = Math.min(batchCount, maxStrokes);
+
+        if (stopAtUptime > 0) {
+            long remaining = stopAtUptime - now;
+            int fits = (int) Math.max(1, (remaining + intervalMs - 1) / intervalMs);
+            batchCount = Math.min(batchCount, fits);
+        }
+
         float x = targetParams.x + targetParams.width / 2f;
         float y = targetParams.y + targetParams.height / 2f;
-        Path path = new Path();
-        path.moveTo(x, y);
-        GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(path, 0, 1);
-        GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
+        int strokeDuration = Math.max(1, Math.min(4, intervalMs / 2));
 
-        attemptsThisWindow++;
-        gestureInFlight = true;
+        GestureDescription.Builder builder = new GestureDescription.Builder();
+        for (int i = 0; i < batchCount; i++) {
+            Path path = new Path();
+            path.moveTo(x, y);
+            long startOffset = (long) i * intervalMs;
+            builder.addStroke(new GestureDescription.StrokeDescription(path, startOffset, strokeDuration));
+        }
+
+        GestureDescription gesture = builder.build();
+        currentBatchStart = now;
+        currentBatchCount = batchCount;
+        attemptedThisWindow += batchCount;
+        batchInFlight = true;
+
         boolean accepted = dispatchGesture(gesture, new GestureResultCallback() {
             @Override
             public void onCompleted(GestureDescription gestureDescription) {
                 super.onCompleted(gestureDescription);
-                gestureInFlight = false;
+                batchInFlight = false;
                 if (!running) return;
-                totalCompleted++;
-                completedThisWindow++;
+
+                totalInjected += currentBatchCount;
+                injectedThisWindow += currentBatchCount;
                 updateRateText();
-                scheduleNextTap();
+                scheduleNextBatch();
             }
 
             @Override
             public void onCancelled(GestureDescription gestureDescription) {
                 super.onCancelled(gestureDescription);
-                gestureInFlight = false;
+                batchInFlight = false;
                 if (!running) return;
+
                 updateRateText();
-                scheduleNextTap();
+                scheduleNextBatch();
             }
         }, handler);
 
         if (!accepted) {
-            gestureInFlight = false;
+            batchInFlight = false;
             updateRateText();
-            scheduleNextTap();
+            scheduleNextBatch();
         }
     }
 
-    private void scheduleNextTap() {
+    private void scheduleNextBatch() {
         if (!running) return;
-        long delay = intervalMs;
+
+        long desiredNextStart = currentBatchStart + (long) currentBatchCount * intervalMs;
+        long now = SystemClock.uptimeMillis();
+        long delay = Math.max(0L, desiredNextStart - now);
+
         if (stopAtUptime > 0) {
-            long remaining = stopAtUptime - SystemClock.uptimeMillis();
+            long remaining = stopAtUptime - now;
             if (remaining <= 0) {
                 stopClicking("Finalizado");
                 return;
             }
             delay = Math.min(delay, remaining);
         }
-        handler.postDelayed(nextTapRunnable, Math.max(1, delay));
+
+        handler.postDelayed(dispatchBatchRunnable, delay);
     }
 
     private void updateRateText() {
         long now = SystemClock.uptimeMillis();
         if (now - rateWindowStart < 1000) return;
+
         long remaining = stopAtUptime > 0 ? Math.max(0, stopAtUptime - now) : -1;
-        String remainingText = remaining >= 0 ? " · quedan " + ((remaining + 999) / 1000) + " s" : "";
+        String remainingText = remaining >= 0
+                ? " · quedan " + ((remaining + 999) / 1000) + " s"
+                : "";
+
         if (rateText != null) {
-            rateText.setText("Completados: " + completedThisWindow + "/s · intentos: " + attemptsThisWindow + "/s" + remainingText);
+            rateText.setText(
+                    "Inyectados: " + injectedThisWindow + "/s · solicitados: " + attemptedThisWindow + "/s" + remainingText
+            );
         }
-        attemptsThisWindow = 0;
-        completedThisWindow = 0;
+
+        attemptedThisWindow = 0;
+        injectedThisWindow = 0;
         rateWindowStart = now;
     }
 
@@ -425,24 +472,30 @@ public class AutoClickAccessibilityService extends AccessibilityService {
 
             @Override public boolean onTouch(View v, MotionEvent event) {
                 if (running || targetParams == null) return false;
+
                 switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
                         startX = targetParams.x;
                         startY = targetParams.y;
                         downX = event.getRawX();
                         downY = event.getRawY();
+                        v.setAlpha(0.8f);
                         return true;
+
                     case MotionEvent.ACTION_MOVE:
                         targetParams.x = startX + Math.round(event.getRawX() - downX);
                         targetParams.y = startY + Math.round(event.getRawY() - downY);
                         clampToScreen(targetParams);
                         wm.updateViewLayout(target, targetParams);
                         return true;
+
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
+                        v.setAlpha(1f);
                         saveTargetCenter();
                         if (rateText != null) rateText.setText("Objetivo guardado. Listo para iniciar.");
                         return true;
+
                     default:
                         return false;
                 }
@@ -465,6 +518,7 @@ public class AutoClickAccessibilityService extends AccessibilityService {
                         downY = event.getRawY();
                         moved = false;
                         return true;
+
                     case MotionEvent.ACTION_MOVE:
                         float dx = event.getRawX() - downX;
                         float dy = event.getRawY() - downY;
@@ -474,11 +528,13 @@ public class AutoClickAccessibilityService extends AccessibilityService {
                         clampToScreen(params);
                         wm.updateViewLayout(view, params);
                         return true;
+
                     case MotionEvent.ACTION_UP:
                         if (!moved && clickTogglesPanel && panel != null) {
                             panel.setVisibility(panel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
                         }
                         return true;
+
                     default:
                         return false;
                 }
@@ -499,12 +555,14 @@ public class AutoClickAccessibilityService extends AccessibilityService {
                         downX = event.getRawX();
                         downY = event.getRawY();
                         return true;
+
                     case MotionEvent.ACTION_MOVE:
                         panelParams.x = startX + Math.round(event.getRawX() - downX);
                         panelParams.y = startY + Math.round(event.getRawY() - downY);
                         clampToScreen(panelParams);
                         wm.updateViewLayout(panel, panelParams);
                         return true;
+
                     default:
                         return false;
                 }
@@ -531,13 +589,15 @@ public class AutoClickAccessibilityService extends AccessibilityService {
 
     private void refreshIntervalText() {
         if (intervalText != null) {
-            intervalText.setText("Intervalo: " + intervalMs + " ms · teórico: " + Math.round(1000f / intervalMs) + "/s");
+            intervalText.setText(
+                    "Intervalo solicitado: " + intervalMs + " ms · " + Math.round(1000f / intervalMs) + " toques/s"
+            );
         }
     }
 
     private void refreshDurationText() {
         if (durationText == null) return;
-        if (durationSeconds == 0) durationText.setText("Duración: sin límite (hasta DETENER)");
+        if (durationSeconds == 0) durationText.setText("Duración: ∞ hasta DETENER");
         else durationText.setText("Duración: " + durationSeconds + " s");
     }
 
@@ -546,6 +606,7 @@ public class AutoClickAccessibilityService extends AccessibilityService {
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
         if (!touchable) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+
         return new WindowManager.LayoutParams(
                 width,
                 height,
@@ -562,7 +623,7 @@ public class AutoClickAccessibilityService extends AccessibilityService {
         b.setTextColor(Color.WHITE);
         b.setAllCaps(false);
         b.setPadding(0, 0, 0, 0);
-        b.setBackground(roundRect(Color.rgb(60,61,72), 13, Color.TRANSPARENT, 0));
+        b.setBackground(roundRect(Color.rgb(60, 61, 72), 13, Color.TRANSPARENT, 0));
         return b;
     }
 
@@ -572,7 +633,7 @@ public class AutoClickAccessibilityService extends AccessibilityService {
         b.setTextSize(14);
         b.setTextColor(Color.WHITE);
         b.setAllCaps(false);
-        b.setBackground(roundRect(Color.rgb(75,48,135), 16, Color.TRANSPARENT, 0));
+        b.setBackground(roundRect(Color.rgb(75, 48, 135), 16, Color.TRANSPARENT, 0));
         return b;
     }
 
