@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
         root.setPadding(dp(20), dp(20), dp(20), dp(20));
         root.setBackgroundColor(Color.rgb(16, 17, 20));
 
-        TextView title = text("Gabriel AutoClicker", 28, Color.WHITE);
+        TextView title = text("Gabriel AutoClicker v1.3", 28, Color.WHITE);
         title.setTypeface(null, 1);
         root.addView(title);
 
@@ -125,7 +125,7 @@ public class MainActivity extends Activity {
 
         Button show = button("2. Mostrar panel flotante");
         show.setOnClickListener(v -> {
-            AutoClickAccessibilityService service = AutoClickAccessibilityService.getInstance();
+            AutoClickAccessibilityServiceV13 service = AutoClickAccessibilityServiceV13.getInstance();
             if (service != null) {
                 service.showControls();
                 refreshStatus();
@@ -137,12 +137,12 @@ public class MainActivity extends Activity {
 
         Button hide = button("Ocultar panel flotante");
         hide.setOnClickListener(v -> {
-            AutoClickAccessibilityService service = AutoClickAccessibilityService.getInstance();
+            AutoClickAccessibilityServiceV13 service = AutoClickAccessibilityServiceV13.getInstance();
             if (service != null) service.hideControls();
         });
         addWithTopMargin(root, hide, 10);
 
-        TextView notes = text("Uso: activá el servicio, abrí Last Z, tocá la burbuja G, mové el objetivo ⊕ al punto deseado y presioná INICIAR.\n\nPodés elegir cualquier valor entero entre 1 y 50 ms. Android y el juego pueden imponer un límite práctico de frecuencia.", 14, Color.rgb(175,175,185));
+        TextView notes = text("v1.3 agrega modo inteligente para evitar saturación cuando bajás demasiado los ms. En el panel flotante podés alternar entre INTELIGENTE y TURBO RAW para comparar cuál reconoce mejor Last Z.\n\nEl valor 1–50 ms sigue siendo configurable.", 14, Color.rgb(175,175,185));
         notes.setPadding(0, dp(22), 0, 0);
         root.addView(notes);
 
@@ -160,7 +160,7 @@ public class MainActivity extends Activity {
 
         if (persist) {
             prefs.edit().putInt(KEY_INTERVAL, value).apply();
-            AutoClickAccessibilityService service = AutoClickAccessibilityService.getInstance();
+            AutoClickAccessibilityServiceV13 service = AutoClickAccessibilityServiceV13.getInstance();
             if (service != null) service.setIntervalMs(value);
         }
     }
