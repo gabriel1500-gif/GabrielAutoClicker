@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
         root.setPadding(dp(20), dp(20), dp(20), dp(20));
         root.setBackgroundColor(Color.rgb(16, 17, 20));
 
-        TextView title = text("Gabriel AutoClicker v1.5", 28, Color.WHITE);
+        TextView title = text("Gabriel AutoClicker v1.6", 28, Color.WHITE);
         title.setTypeface(null, 1);
         root.addView(title);
 
@@ -125,7 +125,7 @@ public class MainActivity extends Activity {
 
         Button show = button("2. Mostrar panel flotante");
         show.setOnClickListener(v -> {
-            AutoClickAccessibilityServiceV15 service = AutoClickAccessibilityServiceV15.getInstance();
+            AutoClickAccessibilityServiceV16 service = AutoClickAccessibilityServiceV16.getInstance();
             if (service != null) {
                 service.showControls();
                 refreshStatus();
@@ -137,12 +137,12 @@ public class MainActivity extends Activity {
 
         Button hide = button("Ocultar panel flotante");
         hide.setOnClickListener(v -> {
-            AutoClickAccessibilityServiceV15 service = AutoClickAccessibilityServiceV15.getInstance();
+            AutoClickAccessibilityServiceV16 service = AutoClickAccessibilityServiceV16.getInstance();
             if (service != null) service.hideControls();
         });
         addWithTopMargin(root, hide, 10);
 
-        TextView notes = text("v1.5 optimiza especialmente 33–40 ms: programa varios toques por gesto, alarga el contacto y estabiliza la cadencia cerca de 35 ms. El panel se minimiza automáticamente al iniciar.\n\nEl valor 1–50 ms sigue siendo configurable.", 14, Color.rgb(175,175,185));
+        TextView notes = text("v1.6 reduce los micro-baches entre lotes: usa el máximo de toques por gesto y una cadencia suave en 33–39 ms, especialmente 35 ms. El panel se minimiza automáticamente al iniciar.\n\nEl valor 1–50 ms sigue siendo configurable.", 14, Color.rgb(175,175,185));
         notes.setPadding(0, dp(22), 0, 0);
         root.addView(notes);
 
@@ -160,7 +160,7 @@ public class MainActivity extends Activity {
 
         if (persist) {
             prefs.edit().putInt(KEY_INTERVAL, value).apply();
-            AutoClickAccessibilityServiceV15 service = AutoClickAccessibilityServiceV15.getInstance();
+            AutoClickAccessibilityServiceV16 service = AutoClickAccessibilityServiceV16.getInstance();
             if (service != null) service.setIntervalMs(value);
         }
     }
