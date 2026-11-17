@@ -17,7 +17,7 @@
         </activity>
 
         <service
-            android:name=".AutoClickAccessibilityServiceV16"
+            android:name=".AutoClickAccessibilityServiceV17"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
             android:exported="false">
             <intent-filter>
