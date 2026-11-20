@@ -24,19 +24,19 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 /**
- * v1.8 — cadencia por fase, sin recuperar atraso acortando el intervalo.
+ * v1.9 — misma cadencia por fase. El piso ahora sale de los videos, no del reloj.
  *
- * Lo que Android acepta (dispatchGesture / onCompleted) no es lo que Last Z cuenta.
- * "Inyectados" = trazos cuyo gesto Android terminó. "Baches" = cambios de lote
- * que salieron más de 8 ms tarde. Ninguno de los dos demuestra un click del juego.
+ * v1.8 ya entregaba los trazos a tiempo (baches 0, cancel 0 de 35 a 45 ms).
+ * Midiendo el brillo del punto en Last Z: a 35 ms el juego estuvo apagado el 42%
+ * del tiempo (huecos de hasta 617 ms) aunque el contador subiera. A 36 ms, 11%.
+ * Desde 39 ms el highlight no se corta. El límite real es la suelta entre UP y el
+ * siguiente DOWN (~26 ms). Con 12 ms de contacto, eso exige 38–39 ms de intervalo.
+ * Inyectar más rápido no suma clicks: los fusiona y abre huecos.
  *
- * El bache histórico salía en la frontera entre GestureDescription: el callback
- * volvía al hilo principal, ahí se construían los Path, y el siguiente DOWN
- * llegaba tarde. Acá el siguiente lote se construye mientras el actual sigue
- * en vuelo, y el disparo es solo la llamada binder, en un hilo propio, al
- * uptime exacto. Si Android igual llega tarde, ese intervalo se estira una vez
- * y la fase se reancla: no se acorta el siguiente toque (eso Last Z lo pierde)
- * ni se lanza una ráfaga de recuperación (eso satura y cancela gestos).
+ * Inteligente no baja de 39 ms. 40 ms sigue en RUSH 38/39 los 10 s críticos,
+ * que en el video quedó tan estable como 39 ms plano y un poco más rápido (~26/s).
+ * El toque cae siempre en el mismo pixel (sin jitter) y el trazo tiene 1 px de
+ * recorrido para que el inyector no descarte un path de longitud cero.
  */
 public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final String PREFS = "gabriel_autoclicker";
@@ -50,6 +50,8 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
 
     private static final long SMART_RUSH_WINDOW_MS = 10000L;
     private static final long BACHE_LATE_MS = 8L;
+    /** Por debajo de esto Last Z apaga el highlight aunque Android inyecte todo. */
+    private static final int LASTZ_STABLE_MS = 39;
     private static volatile AutoClickAccessibilityServiceV18 instance;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -193,7 +195,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = label("GA v1.8", 14, Color.WHITE);
+        TextView title = label("GA v1.9", 14, Color.WHITE);
         title.setTypeface(null, 1);
         header.addView(title);
         TextView drag = label("   ⇕ ARRASTRAR", 9, Color.rgb(178, 168, 205));
@@ -240,8 +242,8 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             refreshMiniBar();
             if (rateText != null) {
                 rateText.setText(smartMode
-                        ? "Inteligente: 40 ms entra en RUSH 38/39 los 10 s críticos."
-                        : "Turbo RAW fuerza el intervalo pedido, sin piso de pantalla.");
+                        ? "Inteligente: no baja de 39 ms. 40 ms entra en RUSH 38/39."
+                        : "Turbo RAW fuerza el intervalo pedido, sin piso.");
             }
         });
         LinearLayout.LayoutParams smartLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34));
@@ -608,9 +610,12 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             int tap = tapDurationMs(gap);
             if (gap < tap + releaseFloorMs(gap)) gap = tap + releaseFloorMs(gap);
             if (rel > 0 && rel + tap >= 60_000L) break;
-            int[] jitter = jitterFor(startOrdinal + i);
             Path path = new Path();
-            path.moveTo(clickX + jitter[0], clickY + jitter[1]);
+            // Mismo pixel siempre: el jitter de ±1 px caminaba fuera del punto
+            // y, si un UP se perdía, parecía un arrastre. 1 px de ida obliga a
+            // DOWN + MOVE + UP; un path quieto de 12 ms Samsung a veces lo tira.
+            path.moveTo(clickX, clickY);
+            path.lineTo(clickX + 1f, clickY);
             try {
                 builder.addStroke(new GestureDescription.StrokeDescription(path, rel, tap));
             } catch (RuntimeException ex) {
@@ -632,11 +637,11 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private int gapFor(long absTime, int ordinal) {
-        if (smartMode && intervalMs == 40 && rushAt(absTime)) {
+        if (!smartMode) return intervalMs;
+        if (intervalMs == 40 && rushAt(absTime)) {
             return ((ordinal & 1) == 0) ? 38 : 39;
         }
-        if (smartMode) return Math.max(intervalMs, frameFloorMs);
-        return intervalMs;
+        return Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS));
     }
 
     private boolean rushAt(long absTime) {
@@ -660,9 +665,12 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private int tapDurationMs(int gap) {
-        // 12 ms en la zona 30–45: contacto que Last Z venía registrando,
-        // con suelta amplia (gap - 12) antes del próximo DOWN.
-        if (gap >= 30 && gap <= 45) return 12;
+        // 12 ms de contacto deja ~26 ms de suelta en 38–39. Esa suelta es la que
+        // en los videos separó un click del siguiente. Más contacto achica la
+        // suelta y Last Z vuelve a fusionar. Por debajo de 38, se acorta el
+        // contacto (nunca la suelta) para no pegar el UP al DOWN que sigue.
+        if (gap >= 38 && gap <= 50) return 12;
+        if (gap >= 30) return Math.max(8, gap - 26);
         if (gap >= 20) return 10;
         if (gap >= 12) return 8;
         if (gap >= 6) return Math.max(3, gap / 2);
@@ -671,23 +679,13 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private int releaseFloorMs(int gap) {
-        return (gap >= 30 && gap <= 45) ? 8 : 3;
-    }
-
-    private int[] jitterFor(int index) {
-        switch (index % 5) {
-            case 1: return new int[]{1, 0};
-            case 2: return new int[]{0, 1};
-            case 3: return new int[]{-1, 0};
-            case 4: return new int[]{0, -1};
-            default: return new int[]{0, 0};
-        }
+        return (gap >= 30 && gap <= 50) ? 8 : 3;
     }
 
     private String cadenceLabel() {
         if (smartMode && intervalMs == 40 && smartRushActive()) return "RUSH 38/39";
         if (smartMode && intervalMs == 40) return "40 ms";
-        int gap = smartMode ? Math.max(intervalMs, frameFloorMs) : intervalMs;
+        int gap = smartMode ? Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS)) : intervalMs;
         if (gap != intervalMs) return intervalMs + "→" + gap + " ms";
         return intervalMs + " ms";
     }
@@ -700,7 +698,11 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         if (miniBar == null) return;
         String mode = smartMode ? (smartRushActive() ? "I⚡" : "I") : "R";
         String state = running ? "●" : "▸";
-        miniBar.setText("G  " + intervalMs + "ms  " + mode + "  " + state);
+        int shown = intervalMs;
+        if (smartMode && !(intervalMs == 40 && smartRushActive())) {
+            shown = Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS));
+        }
+        miniBar.setText("G  " + shown + "ms  " + mode + "  " + state);
         miniBar.setTextColor(running ? Color.rgb(170, 255, 190) : Color.WHITE);
     }
 
@@ -710,7 +712,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             intervalText.setText("40 ms · RUSH 10s: 38/39 · ~26/s");
             return;
         }
-        int gap = smartMode ? Math.max(intervalMs, frameFloorMs) : intervalMs;
+        int gap = smartMode ? Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS)) : intervalMs;
         int perSecond = Math.max(1, Math.round(1000f / gap));
         if (gap != intervalMs) {
             intervalText.setText(intervalMs + " ms → " + gap + " ms · ~" + perSecond + "/s");
