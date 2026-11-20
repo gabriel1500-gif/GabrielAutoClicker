@@ -2,7 +2,7 @@
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeAllMask"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:notificationTimeout="50"
+    android:notificationTimeout="10000"
     android:canRetrieveWindowContent="false"
     android:canPerformGestures="true"
     android:accessibilityFlags="flagDefault"

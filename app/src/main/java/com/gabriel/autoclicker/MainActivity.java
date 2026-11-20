@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
         root.setPadding(dp(20), dp(20), dp(20), dp(20));
         root.setBackgroundColor(Color.rgb(16, 17, 20));
 
-        TextView title = text("Gabriel AutoClicker v1.7", 28, Color.WHITE);
+        TextView title = text("Gabriel AutoClicker v1.8", 28, Color.WHITE);
         title.setTypeface(null, 1);
         root.addView(title);
 
@@ -125,7 +125,7 @@ public class MainActivity extends Activity {
 
         Button show = button("2. Mostrar panel flotante");
         show.setOnClickListener(v -> {
-            AutoClickAccessibilityServiceV17 service = AutoClickAccessibilityServiceV17.getInstance();
+            AutoClickAccessibilityServiceV18 service = AutoClickAccessibilityServiceV18.getInstance();
             if (service != null) {
                 service.showControls();
                 refreshStatus();
@@ -137,12 +137,12 @@ public class MainActivity extends Activity {
 
         Button hide = button("Ocultar panel flotante");
         hide.setOnClickListener(v -> {
-            AutoClickAccessibilityServiceV17 service = AutoClickAccessibilityServiceV17.getInstance();
+            AutoClickAccessibilityServiceV18 service = AutoClickAccessibilityServiceV18.getInstance();
             if (service != null) service.hideControls();
         });
         addWithTopMargin(root, hide, 10);
 
-        TextView notes = text("v1.7 agrega RUSH inteligente: durante la ventana crítica de 10 s mantiene la fase entre lotes y, al elegir 40 ms, usa 38/39 ms alternados (~26/s). Así sigue pulsando mientras el helicóptero tapa el objetivo y el primer toque útil llega apenas desaparece.\n\nEl valor 1–50 ms sigue siendo configurable.", 14, Color.rgb(175,175,185));
+        TextView notes = text("v1.8 mantiene el panel, el objetivo arrastrable y el intervalo 1–50 ms. El motor nuevo prepara el lote siguiente mientras el actual se inyecta, y no acorta el intervalo para recuperar un atraso: un atraso es un bache, no una ráfaga.\n\nEl número del panel son toques que Android terminó de inyectar. No son los clicks que Last Z reconoció. \"Baches\" son cambios de lote con más de 8 ms de atraso. \"Cancel\" son gestos que Android canceló.\n\nInteligente + 40 ms: los primeros 10 s, y los últimos 10 s si hay duración, van a 38/39 ms (~26/s). Después queda en 40 ms exactos. 39, 38, 37, 36 y 35 se respetan tal cual.\n\nProbá en ese orden, mismo punto del helicóptero, y quedate con el menor que deje baches en 0 y que el juego siga registrando.", 14, Color.rgb(175,175,185));
         notes.setPadding(0, dp(22), 0, 0);
         root.addView(notes);
 
@@ -160,7 +160,7 @@ public class MainActivity extends Activity {
 
         if (persist) {
             prefs.edit().putInt(KEY_INTERVAL, value).apply();
-            AutoClickAccessibilityServiceV17 service = AutoClickAccessibilityServiceV17.getInstance();
+            AutoClickAccessibilityServiceV18 service = AutoClickAccessibilityServiceV18.getInstance();
             if (service != null) service.setIntervalMs(value);
         }
     }
