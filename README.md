@@ -1,9 +1,9 @@
-# Gabriel AutoClicker v1.9
+# Gabriel AutoClicker v1.10
 
 Autoclicker Android sin root. AccessibilityService + dispatchGesture.
 
 El contador del panel son gestos que Android terminó de inyectar. No cuenta los clicks que Last Z reconoce.
 
-Medido sobre los videos de v1.8 (brillo del punto, 60 fps): a 35 ms el juego estuvo apagado el 42% del tiempo; a 36 ms el 11%; desde 39 ms el highlight no se corta. Android igual reportaba baches 0.
+Tesoro de exploración: el premio no es el helicóptero. Al llegar a 0 aparece un ícono en el círculo verde y cobran los primeros 20. Cerrar el cartel (el timer de ahí está desfasado), zoom máximo, objetivo en el lado izquierdo del círculo, Modo Inteligente 40 ms, iniciar cuando el mapa marca 1.
 
-Uso: Modo Inteligente, 40 ms. Los primeros y últimos 10 s van 38/39 (~26/s). No bajar de 39 en juego real: el click de más se fusiona y abre un hueco. Turbo RAW sigue libre de 1 a 50 ms.
+El toque sale 1 px y vuelve al mismo pixel, para que el UP caiga dentro del ícono. No bajar de 39 en juego real.

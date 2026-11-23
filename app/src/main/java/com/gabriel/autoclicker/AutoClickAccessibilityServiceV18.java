@@ -35,8 +35,9 @@ import android.widget.TextView;
  *
  * Inteligente no baja de 39 ms. 40 ms sigue en RUSH 38/39 los 10 s críticos,
  * que en el video quedó tan estable como 39 ms plano y un poco más rápido (~26/s).
- * El toque cae siempre en el mismo pixel (sin jitter) y el trazo tiene 1 px de
- * recorrido para que el inyector no descarte un path de longitud cero.
+ * El toque sale y vuelve al mismo pixel: Samsung no descarta el trazo, y el
+ * UP cae donde apuntaste. Un premio chico (el círculo del tesoro) no cuenta
+ * un arrastre que termina 1 px afuera.
  */
 public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final String PREFS = "gabriel_autoclicker";
@@ -195,7 +196,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = label("GA v1.9", 14, Color.WHITE);
+        TextView title = label("GA v1.10", 14, Color.WHITE);
         title.setTypeface(null, 1);
         header.addView(title);
         TextView drag = label("   ⇕ ARRASTRAR", 9, Color.rgb(178, 168, 205));
@@ -611,11 +612,12 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             if (gap < tap + releaseFloorMs(gap)) gap = tap + releaseFloorMs(gap);
             if (rel > 0 && rel + tap >= 60_000L) break;
             Path path = new Path();
-            // Mismo pixel siempre: el jitter de ±1 px caminaba fuera del punto
-            // y, si un UP se perdía, parecía un arrastre. 1 px de ida obliga a
-            // DOWN + MOVE + UP; un path quieto de 12 ms Samsung a veces lo tira.
+            // Ida y vuelta al mismo pixel. Un path quieto Samsung a veces lo tira.
+            // Terminar 1 px a la derecha hace que el UP caiga fuera de un ícono
+            // chico (el círculo del tesoro) y el juego no lo cuenta como click.
             path.moveTo(clickX, clickY);
             path.lineTo(clickX + 1f, clickY);
+            path.lineTo(clickX, clickY);
             try {
                 builder.addStroke(new GestureDescription.StrokeDescription(path, rel, tap));
             } catch (RuntimeException ex) {

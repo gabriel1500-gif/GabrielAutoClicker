@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
         root.setPadding(dp(20), dp(20), dp(20), dp(20));
         root.setBackgroundColor(Color.rgb(16, 17, 20));
 
-        TextView title = text("Gabriel AutoClicker v1.9", 28, Color.WHITE);
+        TextView title = text("Gabriel AutoClicker v1.10", 28, Color.WHITE);
         title.setTypeface(null, 1);
         root.addView(title);
 
@@ -142,7 +142,7 @@ public class MainActivity extends Activity {
         });
         addWithTopMargin(root, hide, 10);
 
-        TextView notes = text("v1.9 no cambia el panel ni el objetivo. Cambia el piso real.\n\nEn los videos de v1.8 Android inyectó todo (baches 0, cancel 0). Last Z no: a 35 ms el punto se apagó el 42% del tiempo, a 36 ms el 11%, y desde 39 ms el highlight siguió encendido los 6 s. El contador no es el juego.\n\nPunto de uso: Modo Inteligente en 40 ms. Los 10 s críticos van 38/39 (~26/s), que quedó tan estable como 39 ms plano. Después sigue en 40. Si bajás de 39, Inteligente se queda en 39: más rápido el juego lo fusiona y aparecen huecos.\n\nTurbo RAW sigue obedeciendo 1–50 ms, para probar. Cada toque cae en el mismo pixel.", 14, Color.rgb(175,175,185));
+        TextView notes = text("v1.10: el toque vuelve al mismo pixel. El premio del tesoro no cuenta un arrastre.\n\nEl tesoro no se gana clickeando el helicóptero. Cuando el timer llega a 0 aparece un ícono en el círculo verde, y solo los primeros 20 toques cobran. En el video de 41 ms el clicker estaba corriendo y el helicóptero brillaba: el círculo quedaba arriba, sin tocar.\n\nCómo cobrar: cerrá el cartel En exploración (ese timer miente). Zoom al máximo. Poné el objetivo en el lado izquierdo del círculo verde, no en el tanque. Modo Inteligente, 40 ms, duración 6 s. INICIAR cuando el timer del mapa marque 1. No abras otra ventana.\n\n40 y 41 ya eran estables. Bajar de 39 fusiona toques y perdés la carrera.", 14, Color.rgb(175,175,185));
         notes.setPadding(0, dp(22), 0, 0);
         root.addView(notes);
 
