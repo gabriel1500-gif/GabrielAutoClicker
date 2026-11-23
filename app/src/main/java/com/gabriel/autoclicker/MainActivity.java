@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
         root.setPadding(dp(20), dp(20), dp(20), dp(20));
         root.setBackgroundColor(Color.rgb(16, 17, 20));
 
-        TextView title = text("Gabriel AutoClicker v1.11", 28, Color.WHITE);
+        TextView title = text("Gabriel AutoClicker v1.12", 28, Color.WHITE);
         title.setTypeface(null, 1);
         root.addView(title);
 
@@ -142,7 +142,7 @@ public class MainActivity extends Activity {
         });
         addWithTopMargin(root, hide, 10);
 
-        TextView notes = text("v1.11: el 0.261 de este video es un toque de dedo. El clicker no arrancó (seguía en INICIAR) y el ⊕ estaba en el helicóptero, debajo del círculo verde.\n\nPara bajarlo: zoom al máximo y cerrá el cartel. El centro del ⊕ va en el borde izquierdo del círculo verde, no en el tanque ni en el helicóptero. Modo Inteligente, 39 ms, duración 4 s.\n\nCuando el mapa marque 3, tocá ▶ en la barra mini. No abras el panel. Tiene que pasar a ■. 39 ms es el piso: más rápido el juego fusiona toques y el tiempo empeora. El contador no es el tiempo del tesoro.", 14, Color.rgb(175,175,185));
+        TextView notes = text("v1.12: en el video el clicker no arrancó (seguía en INICIAR) y el ⊕ estaba en el helicóptero, debajo de la lupa. 40 y 41 no eran el problema.\n\nInstalá encima. Entrá a Accesibilidad y apagá/prendé Gabriel AutoClicker una vez (hace falta para la captura).\n\nCómo cobrar: cerrá En exploración. Zoom al máximo. Cuando el reloj DEL MAPA diga 2, tocá T en la barra mini. No abras el panel. La barra pasa a LUPA, el ⊕ salta a la lupa y un segundo después dispara solo, 39 ms, 2 segundos.\n\nSi dice CERRÁ CARTEL, el popup sigue abierto: cerralo y tocá T cuando diga 2. Si dice REACTIVÁ, volvé a activar el servicio. 39 ms es el piso: más rápido Last Z fusiona los toques.", 14, Color.rgb(175,175,185));
         notes.setPadding(0, dp(22), 0, 0);
         root.addView(notes);
 

@@ -3,15 +3,19 @@ package com.gabriel.autoclicker;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.HardwareBuffer;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -23,23 +27,15 @@ import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
 /**
- * v1.11 — el 0.261 del video fue un toque de dedo: el clicker seguía en INICIAR
- * y el ⊕ quedó en el helicóptero, debajo del círculo verde. ▶ en la barra
- * mini arranca sin abrir el panel. El piso sigue en 39 ms.
+ * v1.12 — el video de 41 ms no perdió por el intervalo. El botón seguía en
+ * INICIAR y el ⊕ estaba en el helicóptero, ~220 px debajo de la lupa verde.
+ * T busca esa lupa y dispara solo cuando el mapa marca 2.
  *
- * v1.8 ya entregaba los trazos a tiempo (baches 0, cancel 0 de 35 a 45 ms).
- * Midiendo el brillo del punto en Last Z: a 35 ms el juego estuvo apagado el 42%
- * del tiempo (huecos de hasta 617 ms) aunque el contador subiera. A 36 ms, 11%.
- * Desde 39 ms el highlight no se corta. El límite real es la suelta entre UP y el
- * siguiente DOWN (~26 ms). Con 12 ms de contacto, eso exige 38–39 ms de intervalo.
- * Inyectar más rápido no suma clicks: los fusiona y abre huecos.
- *
- * Inteligente no baja de 39 ms. 40 ms sigue en RUSH 38/39 los 10 s críticos,
- * que en el video quedó tan estable como 39 ms plano y un poco más rápido (~26/s).
- * El toque sale y vuelve al mismo pixel: Samsung no descarta el trazo, y el
- * UP cae donde apuntaste. Un premio chico (el círculo del tesoro) no cuenta
- * un arrastre que termina 1 px afuera.
+ * El piso de Last Z sigue en 39 ms. Más rápido el juego fusiona toques.
  */
 public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final String PREFS = "gabriel_autoclicker";
@@ -55,6 +51,11 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final long BACHE_LATE_MS = 8L;
     /** Por debajo de esto Last Z apaga el highlight aunque Android inyecte todo. */
     private static final int LASTZ_STABLE_MS = 39;
+    private static final int TREASURE_GAP_MS = 39;
+    private static final int TREASURE_BURST_MS = 2200;
+    /** Tras fijar la lupa, cuando el mapa decía 2. Arranca ~1 s antes del 0. */
+    private static final int TREASURE_FIRE_DELAY_MS = 700;
+    private static final int TREASURE_GIVEUP_MS = 8000;
     private static volatile AutoClickAccessibilityServiceV18 instance;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -66,6 +67,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private LinearLayout miniRow;
     private TextView miniBar;
     private Button miniStart;
+    private Button miniTreasure;
     private LinearLayout panel;
     private TextView target;
     private TextView intervalText;
@@ -108,6 +110,18 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private int cancelledCount;
     private int rejectedCount;
 
+    private ExecutorService shotExec;
+    private boolean treasureActive;
+    private boolean treasureBurst;
+    private int treasureGen;
+    private boolean treasureLocked;
+    private float treasureX;
+    private float treasureY;
+    private String treasureStatus = "";
+    private final Runnable treasureScan = this::captureTreasure;
+    private final Runnable treasureFire = this::fireTreasure;
+    private final Runnable treasureBackup = this::backupTreasure;
+
     public static AutoClickAccessibilityServiceV18 getInstance() {
         return instance;
     }
@@ -122,6 +136,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         durationSeconds = clampDuration(prefs.getInt(KEY_DURATION, 0));
         smartMode = prefs.getBoolean(KEY_SMART_MODE, true);
         ensureClickThread();
+        if (shotExec == null) shotExec = Executors.newSingleThreadExecutor();
         mainHandler.post(this::showControls);
     }
 
@@ -136,6 +151,10 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             clickThread.quitSafely();
             clickThread = null;
             clickHandler = null;
+        }
+        if (shotExec != null) {
+            shotExec.shutdownNow();
+            shotExec = null;
         }
         instance = null;
         super.onDestroy();
@@ -196,15 +215,39 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             if (running) stopClicking("Detenido");
             else if (target == null) {
                 if (rateText != null) rateText.setText("Primero agregá el objetivo.");
+            } else if (treasureActive && treasureLocked) {
+                mainHandler.removeCallbacks(treasureFire);
+                mainHandler.removeCallbacks(treasureBackup);
+                fireTreasure();
             } else {
+                cancelTreasure();
                 startClicking();
             }
         });
-        LinearLayout.LayoutParams startLp = new LinearLayout.LayoutParams(dp(40), dp(32));
+        LinearLayout.LayoutParams startLp = new LinearLayout.LayoutParams(dp(36), dp(32));
         startLp.leftMargin = dp(4);
         miniRow.addView(miniStart, startLp);
 
-        miniParams = overlayParams(dp(168), dp(40), true);
+        miniTreasure = miniButton("T");
+        miniTreasure.setTextSize(13);
+        miniTreasure.setMinWidth(0);
+        miniTreasure.setMinHeight(0);
+        miniTreasure.setMinimumWidth(0);
+        miniTreasure.setMinimumHeight(0);
+        miniTreasure.setOnClickListener(v -> {
+            if (treasureActive) {
+                cancelTreasure();
+                if (running) stopClicking("Detenido");
+                else setStatus("Tesoro cancelado.");
+            } else {
+                beginTreasure();
+            }
+        });
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(dp(36), dp(32));
+        tLp.leftMargin = dp(4);
+        miniRow.addView(miniTreasure, tLp);
+
+        miniParams = overlayParams(dp(210), dp(40), true);
         miniParams.gravity = Gravity.TOP | Gravity.START;
         miniParams.x = dp(8);
         miniParams.y = dp(210);
@@ -224,7 +267,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = label("GA v1.11", 14, Color.WHITE);
+        TextView title = label("GA v1.12", 14, Color.WHITE);
         title.setTypeface(null, 1);
         header.addView(title);
         TextView drag = label("   ⇕ ARRASTRAR", 9, Color.rgb(178, 168, 205));
@@ -336,7 +379,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         collapseLp.topMargin = dp(5);
         panel.addView(collapse, collapseLp);
 
-        rateText = label("Tesoro: el centro del ⊕ va en el borde izquierdo del círculo verde, no en el helicóptero. ▶ de la barra inicia.", 9, Color.rgb(170, 170, 180));
+        rateText = label("Tesoro: cerrá el cartel. Cuando el mapa diga 2, tocá T. El clic va a la lupa, no al helicóptero.", 9, Color.rgb(170, 170, 180));
         rateText.setPadding(0, dp(5), 0, 0);
         panel.addView(rateText);
 
@@ -428,10 +471,19 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private void startClicking() {
-        if (target == null || targetParams == null || running) return;
+        if (target == null || targetParams == null) return;
         saveTargetCenter();
+        float x = targetParams.x + targetParams.width / 2f;
+        float y = targetParams.y + targetParams.height / 2f;
+        int burst = durationSeconds > 0 ? durationSeconds * 1000 : 0;
+        startClickingAt(x, y, burst, false);
+    }
+
+    private void startClickingAt(float x, float y, int burstMs, boolean treasure) {
+        if (running) return;
         ensureClickThread();
         running = true;
+        treasureBurst = treasure;
         epoch++;
         final int epochSnap = epoch;
         totalInjected = 0;
@@ -440,22 +492,25 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         cancelledCount = 0;
         rejectedCount = 0;
         startAtUptime = SystemClock.uptimeMillis();
-        stopAtUptime = durationSeconds > 0 ? startAtUptime + durationSeconds * 1000L : 0L;
+        stopAtUptime = burstMs > 0 ? startAtUptime + burstMs : 0L;
         frameFloorMs = displayFrameFloorMs();
-        clickX = targetParams.x + targetParams.width / 2f;
-        clickY = targetParams.y + targetParams.height / 2f;
+        clickX = x;
+        clickY = y;
 
         setTargetTouchable(false);
-        target.setAlpha(0.22f);
-        startStopButton.setText("DETENER");
-        targetButton.setEnabled(false);
-        smartModeButton.setEnabled(false);
-        intervalSeek.setEnabled(false);
-        durationSeek.setEnabled(false);
+        if (target != null) {
+            target.setAlpha(treasure ? 0f : 0.22f);
+            if (treasure) target.setVisibility(View.INVISIBLE);
+        }
+        if (startStopButton != null) startStopButton.setText("DETENER");
+        if (targetButton != null) targetButton.setEnabled(false);
+        if (smartModeButton != null) smartModeButton.setEnabled(false);
+        if (intervalSeek != null) intervalSeek.setEnabled(false);
+        if (durationSeek != null) durationSeek.setEnabled(false);
         refreshMiniBar();
         if (rateText != null) {
             int strokes = Math.max(1, GestureDescription.getMaxStrokeCount());
-            rateText.setText("Ejecutando · " + cadenceLabel() + " · lote " + strokes
+            rateText.setText((treasure ? "Tesoro · " : "Ejecutando · ") + cadenceLabel() + " · lote " + strokes
                     + ". Inyectados ≠ clicks de Last Z.");
         }
         if (panel != null) panel.setVisibility(View.GONE);
@@ -464,6 +519,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
 
     private void stopClicking(final String message) {
         running = false;
+        treasureBurst = false;
         epoch++;
         if (clickHandler != null) clickHandler.removeCallbacksAndMessages(null);
         if (Looper.myLooper() == Looper.getMainLooper()) showStopped(message);
@@ -471,6 +527,12 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private void showStopped(String message) {
+        treasureActive = false;
+        treasureLocked = false;
+        treasureStatus = "";
+        mainHandler.removeCallbacks(treasureScan);
+        mainHandler.removeCallbacks(treasureFire);
+        mainHandler.removeCallbacks(treasureBackup);
         if (startStopButton != null) startStopButton.setText("INICIAR");
         if (targetButton != null) targetButton.setEnabled(true);
         if (smartModeButton != null) smartModeButton.setEnabled(true);
@@ -478,6 +540,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         if (durationSeek != null) durationSeek.setEnabled(true);
         if (target != null) {
             setTargetTouchable(true);
+            target.setVisibility(View.VISIBLE);
             target.setAlpha(1f);
         }
         if (rateText != null) {
@@ -667,6 +730,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private int gapFor(long absTime, int ordinal) {
+        if (treasureBurst) return TREASURE_GAP_MS;
         if (!smartMode) return intervalMs;
         if (intervalMs == 40 && rushAt(absTime)) {
             return ((ordinal & 1) == 0) ? 38 : 39;
@@ -713,6 +777,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private String cadenceLabel() {
+        if (treasureBurst) return "TESORO 39";
         if (smartMode && intervalMs == 40 && smartRushActive()) return "RUSH 38/39";
         if (smartMode && intervalMs == 40) return "40 ms";
         int gap = smartMode ? Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS)) : intervalMs;
@@ -726,16 +791,26 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
 
     private void refreshMiniBar() {
         if (miniBar == null) return;
-        String mode = smartMode ? (smartRushActive() ? "I⚡" : "I") : "R";
-        int shown = intervalMs;
-        if (smartMode && !(intervalMs == 40 && smartRushActive())) {
-            shown = Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS));
+        if (treasureActive && !running) {
+            miniBar.setText(treasureStatus.isEmpty() ? "BUSCA" : treasureStatus);
+            miniBar.setTextColor(Color.rgb(255, 214, 102));
+        } else {
+            String mode = smartMode ? (smartRushActive() ? "I⚡" : "I") : "R";
+            int shown = intervalMs;
+            if (treasureBurst) shown = TREASURE_GAP_MS;
+            else if (smartMode && !(intervalMs == 40 && smartRushActive())) {
+                shown = Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS));
+            }
+            miniBar.setText("G " + shown + "ms " + mode);
+            miniBar.setTextColor(running ? Color.rgb(170, 255, 190) : Color.WHITE);
         }
-        miniBar.setText("G " + shown + "ms " + mode);
-        miniBar.setTextColor(running ? Color.rgb(170, 255, 190) : Color.WHITE);
         if (miniStart != null) {
             miniStart.setText(running ? "■" : "▶");
             miniStart.setTextColor(running ? Color.rgb(170, 255, 190) : Color.WHITE);
+        }
+        if (miniTreasure != null) {
+            miniTreasure.setText(treasureActive ? "×" : "T");
+            miniTreasure.setTextColor(treasureActive ? Color.rgb(255, 214, 102) : Color.WHITE);
         }
     }
 
@@ -932,6 +1007,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         miniRow = null;
         miniBar = null;
         miniStart = null;
+        miniTreasure = null;
         panel = null;
         target = null;
         miniParams = null;
@@ -948,6 +1024,314 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private int clampInterval(int value) { return Math.max(1, Math.min(50, value)); }
     private int clampDuration(int value) { return Math.max(0, Math.min(3600, value)); }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+
+    private void beginTreasure() {
+        if (target == null) {
+            setStatus("Primero agregá el objetivo.");
+            return;
+        }
+        if (running) stopClicking("Detenido");
+        if (panel != null) panel.setVisibility(View.GONE);
+        treasureGen++;
+        treasureActive = true;
+        treasureLocked = false;
+        treasureBurst = false;
+        treasureStatus = "BUSCA";
+        refreshMiniBar();
+        setStatus("T armado. Cerrá En exploración. Si el mapa dice 2, no toques más.");
+        if (Build.VERSION.SDK_INT < 30) {
+            nudgeTargetAboveHelicopter();
+            treasureActive = false;
+            treasureStatus = "";
+            refreshMiniBar();
+            setStatus("Este Android no deja capturar. Subí el ⊕ a la lupa y ▶ en el 1.");
+            return;
+        }
+        mainHandler.removeCallbacks(treasureScan);
+        mainHandler.removeCallbacks(treasureFire);
+        mainHandler.removeCallbacks(treasureBackup);
+        mainHandler.post(treasureScan);
+        mainHandler.postDelayed(treasureBackup, TREASURE_GIVEUP_MS);
+    }
+
+    private void cancelTreasure() {
+        treasureGen++;
+        treasureActive = false;
+        treasureLocked = false;
+        treasureStatus = "";
+        mainHandler.removeCallbacks(treasureScan);
+        mainHandler.removeCallbacks(treasureFire);
+        mainHandler.removeCallbacks(treasureBackup);
+        if (target != null && !running) {
+            target.setVisibility(View.VISIBLE);
+            target.setAlpha(1f);
+        }
+        if (miniRow != null && !running) miniRow.setVisibility(View.VISIBLE);
+        refreshMiniBar();
+    }
+
+    private void captureTreasure() {
+        if (!treasureActive || running) return;
+        if (Build.VERSION.SDK_INT < 30 || shotExec == null) return;
+        if (target != null) target.setVisibility(View.INVISIBLE);
+        if (miniRow != null) miniRow.setVisibility(View.INVISIBLE);
+        final int gen = treasureGen;
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY, shotExec, new TakeScreenshotCallback() {
+                @Override
+                public void onSuccess(ScreenshotResult result) {
+                    Bitmap soft = null;
+                    HardwareBuffer buffer = result.getHardwareBuffer();
+                    try {
+                        Bitmap hw = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+                        if (hw != null) {
+                            soft = hw.copy(Bitmap.Config.ARGB_8888, false);
+                            hw.recycle();
+                        }
+                    } catch (RuntimeException ignored) {
+                        soft = null;
+                    } finally {
+                        try { buffer.close(); } catch (Exception ignored) {}
+                    }
+                    final Bitmap shot = soft;
+                    mainHandler.post(() -> deliverShot(gen, shot, 0));
+                }
+
+                @Override
+                public void onFailure(int errorCode) {
+                    mainHandler.post(() -> deliverShot(gen, null, errorCode));
+                }
+            });
+        } catch (RuntimeException ex) {
+            restoreOverlays();
+            treasureStatus = "FALLO";
+            refreshMiniBar();
+            scheduleScan(700);
+        }
+    }
+
+    private void deliverShot(int gen, Bitmap shot, int error) {
+        if (gen != treasureGen || !treasureActive || running) {
+            if (shot != null) shot.recycle();
+            return;
+        }
+        restoreOverlays();
+        if (shot == null) {
+            treasureStatus = error == 2 ? "REACTIVÁ" : "BUSCA";
+            refreshMiniBar();
+            if (error == 2) setStatus("Reactivá Gabriel AutoClicker en Accesibilidad (la captura es nueva).");
+            scheduleScan(error == 3 ? 700 : 500);
+            return;
+        }
+        try {
+            onTreasureBitmap(shot);
+        } finally {
+            shot.recycle();
+        }
+    }
+
+    private void restoreOverlays() {
+        if (running) return;
+        if (target != null) target.setVisibility(View.VISIBLE);
+        if (miniRow != null) miniRow.setVisibility(View.VISIBLE);
+    }
+
+    private void scheduleScan(int delayMs) {
+        if (!treasureActive || running) return;
+        mainHandler.removeCallbacks(treasureScan);
+        mainHandler.postDelayed(treasureScan, delayMs);
+    }
+
+    private void onTreasureBitmap(Bitmap bmp) {
+        if (popupOpen(bmp)) {
+            treasureStatus = "CERRÁ CARTEL";
+            refreshMiniBar();
+            scheduleScan(450);
+            return;
+        }
+        int[] bubble = findBubble(bmp);
+        if (bubble == null) {
+            if (!treasureLocked) treasureStatus = "SIN LUPA";
+            refreshMiniBar();
+            scheduleScan(450);
+            return;
+        }
+        int bx = bubble[0];
+        int by = bubble[1];
+        int br = bubble[2];
+        float aimX = bx - br * 0.28f;
+        float aimY = by;
+        boolean first = !treasureLocked;
+        if (first || Math.hypot(aimX - treasureX, aimY - treasureY) < 90f) {
+            treasureLocked = true;
+            treasureX = aimX;
+            treasureY = aimY;
+            moveTargetTo(aimX, aimY);
+            if (first) {
+                treasureStatus = "LUPA";
+                refreshMiniBar();
+                mainHandler.removeCallbacks(treasureFire);
+                mainHandler.postDelayed(treasureFire, TREASURE_FIRE_DELAY_MS);
+                setStatus("Lupa fijada. No toques. Dispara en un segundo.");
+                return;
+            }
+        }
+        refreshMiniBar();
+        scheduleScan(450);
+    }
+
+    private void backupTreasure() {
+        if (!treasureActive || running) return;
+        if (!treasureLocked) {
+            boolean cartel = "CERRÁ CARTEL".equals(treasureStatus);
+            treasureActive = false;
+            treasureLocked = false;
+            treasureStatus = "";
+            if (!cartel) nudgeTargetAboveHelicopter();
+            refreshMiniBar();
+            if (miniBar != null) {
+                miniBar.setText(cartel ? "CARTEL" : "A MANO");
+                miniBar.setTextColor(Color.rgb(255, 214, 102));
+            }
+            setStatus(cartel
+                    ? "El cartel seguía abierto. Cerralo y tocá T cuando el mapa diga 2."
+                    : "No vi la lupa. El ⊕ subió hacia ella: corregilo si hace falta y ▶ en el 1.");
+            return;
+        }
+        fireTreasure();
+    }
+
+    private void fireTreasure() {
+        if (!treasureActive || running || !treasureLocked) return;
+        mainHandler.removeCallbacks(treasureScan);
+        mainHandler.removeCallbacks(treasureFire);
+        mainHandler.removeCallbacks(treasureBackup);
+        treasureStatus = "YA";
+        refreshMiniBar();
+        startClickingAt(treasureX, treasureY, TREASURE_BURST_MS, true);
+    }
+
+    private void nudgeTargetAboveHelicopter() {
+        if (targetParams == null) return;
+        int w = getResources().getDisplayMetrics().widthPixels;
+        int h = getResources().getDisplayMetrics().heightPixels;
+        float x = targetParams.x + targetParams.width / 2f + w * 0.046f;
+        float y = targetParams.y + targetParams.height / 2f - h * 0.094f;
+        moveTargetTo(x, y);
+        treasureX = x;
+        treasureY = y;
+    }
+
+    private void moveTargetTo(float x, float y) {
+        if (target == null || targetParams == null || wm == null) return;
+        targetParams.x = Math.round(x - targetParams.width / 2f);
+        targetParams.y = Math.round(y - targetParams.height / 2f);
+        clampToScreen(targetParams);
+        try { wm.updateViewLayout(target, targetParams); } catch (Exception ignored) {}
+    }
+
+    private boolean popupOpen(Bitmap bmp) {
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int cream = 0;
+        int n = 0;
+        int y0 = (int) (h * 0.40f);
+        int y1 = (int) (h * 0.56f);
+        int x0 = (int) (w * 0.16f);
+        int x1 = (int) (w * 0.72f);
+        for (int y = y0; y < y1; y += 8) {
+            for (int x = x0; x < x1; x += 8) {
+                int p = bmp.getPixel(x, y);
+                int r = (p >> 16) & 255;
+                int g = (p >> 8) & 255;
+                int b = p & 255;
+                if (r > 228 && g > 222 && b > 210 && Math.abs(r - g) < 18 && (g - b) < 30 && (r - b) < 36) cream++;
+                n++;
+            }
+        }
+        return n > 0 && cream * 100 > n * 8;
+    }
+
+    /** Centro de la lupa: anillo de 60–76 px en la franja del mapa, no el helicóptero. */
+    private int[] findBubble(Bitmap bmp) {
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int y0 = (int) (h * 0.36f);
+        int y1 = (int) (h * 0.54f);
+        int x0 = (int) (w * 0.20f);
+        int x1 = (int) (w * 0.72f);
+        if (y1 <= y0 + 40 || x1 <= x0 + 40) return null;
+        int bw = x1 - x0;
+        int bh = y1 - y0;
+        int[] pix = new int[bw * bh];
+        bmp.getPixels(pix, 0, bw, x0, y0, bw, bh);
+        int step = 4;
+        int gw = bw / step;
+        int gh = bh / step;
+        if (gw < 20 || gh < 20) return null;
+        int[] lum = new int[gw * gh];
+        for (int gy = 0; gy < gh; gy++) {
+            int sy = gy * step;
+            int row = sy * bw;
+            int dest = gy * gw;
+            for (int gx = 0; gx < gw; gx++) {
+                int p = pix[row + gx * step];
+                lum[dest + gx] = (((p >> 16) & 255) + ((p >> 8) & 255) + (p & 255)) / 3;
+            }
+        }
+        int[] mag = new int[gw * gh];
+        for (int gy = 1; gy < gh - 1; gy++) {
+            for (int gx = 1; gx < gw - 1; gx++) {
+                int i = gy * gw + gx;
+                int dx = lum[i + 1] - lum[i - 1];
+                int dy = lum[i + gw] - lum[i - gw];
+                mag[i] = Math.abs(dx) + Math.abs(dy);
+            }
+        }
+        int bestS = 0;
+        int bestX = -1;
+        int bestY = -1;
+        int bestR = 0;
+        int[] radii = {15, 19};
+        for (int rad : radii) {
+            for (int cy = rad + 1; cy < gh - rad - 1; cy += 2) {
+                for (int cx = rad + 1; cx < gw - rad - 1; cx += 2) {
+                    int ring = 0;
+                    for (int k = 0; k < 16; k++) {
+                        double a = k * (Math.PI / 8.0);
+                        int sx = cx + (int) Math.round(rad * Math.cos(a));
+                        int sy = cy + (int) Math.round(rad * Math.sin(a));
+                        ring += mag[sy * gw + sx];
+                    }
+                    int inner = 0;
+                    int ir = Math.max(3, rad / 2);
+                    for (int k = 0; k < 8; k++) {
+                        double a = k * (Math.PI / 4.0);
+                        int sx = cx + (int) Math.round(ir * Math.cos(a));
+                        int sy = cy + (int) Math.round(ir * Math.sin(a));
+                        inner += mag[sy * gw + sx];
+                    }
+                    int score = ring / 16 - inner / 8;
+                    if (score > bestS) {
+                        bestS = score;
+                        bestX = x0 + cx * step;
+                        bestY = y0 + cy * step;
+                        bestR = rad * step;
+                    }
+                }
+            }
+        }
+        if (bestX < 0 || bestS < 10) return null;
+        return new int[]{bestX, bestY, bestR, bestS};
+    }
+
+    private int clampInt(int v, int lo, int hi) {
+        return Math.max(lo, Math.min(hi, v));
+    }
+
+    private void setStatus(String message) {
+        if (rateText != null) rateText.setText(message);
+    }
 
     private static final class BuiltBatch {
         final GestureDescription gesture;
