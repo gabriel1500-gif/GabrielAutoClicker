@@ -24,7 +24,9 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 /**
- * v1.9 — misma cadencia por fase. El piso ahora sale de los videos, no del reloj.
+ * v1.11 — el 0.261 del video fue un toque de dedo: el clicker seguía en INICIAR
+ * y el ⊕ quedó en el helicóptero, debajo del círculo verde. ▶ en la barra
+ * mini arranca sin abrir el panel. El piso sigue en 39 ms.
  *
  * v1.8 ya entregaba los trazos a tiempo (baches 0, cancel 0 de 35 a 45 ms).
  * Midiendo el brillo del punto en Last Z: a 35 ms el juego estuvo apagado el 42%
@@ -61,7 +63,9 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private WindowManager wm;
     private SharedPreferences prefs;
 
+    private LinearLayout miniRow;
     private TextView miniBar;
+    private Button miniStart;
     private LinearLayout panel;
     private TextView target;
     private TextView intervalText;
@@ -168,19 +172,43 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private void createMiniBar() {
+        miniRow = new LinearLayout(this);
+        miniRow.setOrientation(LinearLayout.HORIZONTAL);
+        miniRow.setGravity(Gravity.CENTER_VERTICAL);
+        miniRow.setPadding(dp(8), 0, dp(4), 0);
+        miniRow.setBackground(roundRect(Color.argb(220, 17, 17, 24), 15, Color.argb(235, 120, 78, 205), 1));
+
         miniBar = new TextView(this);
         miniBar.setTextColor(Color.WHITE);
         miniBar.setTextSize(12);
         miniBar.setGravity(Gravity.CENTER);
         miniBar.setTypeface(null, 1);
-        miniBar.setPadding(dp(8), 0, dp(8), 0);
-        miniBar.setBackground(roundRect(Color.argb(220, 17, 17, 24), 15, Color.argb(235, 120, 78, 205), 1));
+        miniBar.setSingleLine(true);
+        miniRow.addView(miniBar, new LinearLayout.LayoutParams(0, dp(36), 1f));
 
-        miniParams = overlayParams(dp(118), dp(38), true);
+        miniStart = miniButton("▶");
+        miniStart.setTextSize(14);
+        miniStart.setMinWidth(0);
+        miniStart.setMinHeight(0);
+        miniStart.setMinimumWidth(0);
+        miniStart.setMinimumHeight(0);
+        miniStart.setOnClickListener(v -> {
+            if (running) stopClicking("Detenido");
+            else if (target == null) {
+                if (rateText != null) rateText.setText("Primero agregá el objetivo.");
+            } else {
+                startClicking();
+            }
+        });
+        LinearLayout.LayoutParams startLp = new LinearLayout.LayoutParams(dp(40), dp(32));
+        startLp.leftMargin = dp(4);
+        miniRow.addView(miniStart, startLp);
+
+        miniParams = overlayParams(dp(168), dp(40), true);
         miniParams.gravity = Gravity.TOP | Gravity.START;
         miniParams.x = dp(8);
         miniParams.y = dp(210);
-        wm.addView(miniBar, miniParams);
+        wm.addView(miniRow, miniParams);
         refreshMiniBar();
         makeMiniBarDraggable();
     }
@@ -196,7 +224,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = label("GA v1.10", 14, Color.WHITE);
+        TextView title = label("GA v1.11", 14, Color.WHITE);
         title.setTypeface(null, 1);
         header.addView(title);
         TextView drag = label("   ⇕ ARRASTRAR", 9, Color.rgb(178, 168, 205));
@@ -308,7 +336,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         collapseLp.topMargin = dp(5);
         panel.addView(collapse, collapseLp);
 
-        rateText = label("Arrastrá ⊕ directo. Tocá la barra mini para abrir/cerrar.", 9, Color.rgb(170, 170, 180));
+        rateText = label("Tesoro: el centro del ⊕ va en el borde izquierdo del círculo verde, no en el helicóptero. ▶ de la barra inicia.", 9, Color.rgb(170, 170, 180));
         rateText.setPadding(0, dp(5), 0, 0);
         panel.addView(rateText);
 
@@ -418,7 +446,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         clickY = targetParams.y + targetParams.height / 2f;
 
         setTargetTouchable(false);
-        target.setAlpha(0.45f);
+        target.setAlpha(0.22f);
         startStopButton.setText("DETENER");
         targetButton.setEnabled(false);
         smartModeButton.setEnabled(false);
@@ -699,13 +727,16 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private void refreshMiniBar() {
         if (miniBar == null) return;
         String mode = smartMode ? (smartRushActive() ? "I⚡" : "I") : "R";
-        String state = running ? "●" : "▸";
         int shown = intervalMs;
         if (smartMode && !(intervalMs == 40 && smartRushActive())) {
             shown = Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS));
         }
-        miniBar.setText("G  " + shown + "ms  " + mode + "  " + state);
+        miniBar.setText("G " + shown + "ms " + mode);
         miniBar.setTextColor(running ? Color.rgb(170, 255, 190) : Color.WHITE);
+        if (miniStart != null) {
+            miniStart.setText(running ? "■" : "▶");
+            miniStart.setTextColor(running ? Color.rgb(170, 255, 190) : Color.WHITE);
+        }
     }
 
     private void refreshIntervalText() {
@@ -782,7 +813,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
                         miniParams.x = startX + Math.round(dx);
                         miniParams.y = startY + Math.round(dy);
                         clampToScreen(miniParams);
-                        wm.updateViewLayout(miniBar, miniParams);
+                        wm.updateViewLayout(miniRow, miniParams);
                         return true;
                     case MotionEvent.ACTION_UP:
                         if (!moved) togglePanel();
@@ -895,10 +926,12 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private void removeAllOverlays() {
-        removeView(miniBar);
+        removeView(miniRow);
         removeView(panel);
         removeView(target);
+        miniRow = null;
         miniBar = null;
+        miniStart = null;
         panel = null;
         target = null;
         miniParams = null;

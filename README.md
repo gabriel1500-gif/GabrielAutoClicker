@@ -1,9 +1,7 @@
-# Gabriel AutoClicker v1.10
+# Gabriel AutoClicker v1.11
 
 Autoclicker Android sin root. AccessibilityService + dispatchGesture.
 
-El contador del panel son gestos que Android terminó de inyectar. No cuenta los clicks que Last Z reconoce.
+El contador del panel son gestos que Android inyectó. No es el tiempo del tesoro.
 
-Tesoro de exploración: el premio no es el helicóptero. Al llegar a 0 aparece un ícono en el círculo verde y cobran los primeros 20. Cerrar el cartel (el timer de ahí está desfasado), zoom máximo, objetivo en el lado izquierdo del círculo, Modo Inteligente 40 ms, iniciar cuando el mapa marca 1.
-
-El toque sale 1 px y vuelve al mismo pixel, para que el UP caiga dentro del ícono. No bajar de 39 en juego real.
+El 0.261 del video fue un toque de dedo: el clicker seguía en INICIAR y el ⊕ estaba en el helicóptero, debajo del círculo verde. Para bajarlo: zoom máximo, cerrar el cartel, centro del ⊕ en el borde izquierdo del círculo verde, Modo Inteligente 39 ms, duración 4 s. Cuando el mapa marca 3, ▶ en la barra mini. No bajar de 39.

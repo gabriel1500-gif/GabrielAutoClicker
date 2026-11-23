@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
         root.setPadding(dp(20), dp(20), dp(20), dp(20));
         root.setBackgroundColor(Color.rgb(16, 17, 20));
 
-        TextView title = text("Gabriel AutoClicker v1.10", 28, Color.WHITE);
+        TextView title = text("Gabriel AutoClicker v1.11", 28, Color.WHITE);
         title.setTypeface(null, 1);
         root.addView(title);
 
@@ -142,7 +142,7 @@ public class MainActivity extends Activity {
         });
         addWithTopMargin(root, hide, 10);
 
-        TextView notes = text("v1.10: el toque vuelve al mismo pixel. El premio del tesoro no cuenta un arrastre.\n\nEl tesoro no se gana clickeando el helicóptero. Cuando el timer llega a 0 aparece un ícono en el círculo verde, y solo los primeros 20 toques cobran. En el video de 41 ms el clicker estaba corriendo y el helicóptero brillaba: el círculo quedaba arriba, sin tocar.\n\nCómo cobrar: cerrá el cartel En exploración (ese timer miente). Zoom al máximo. Poné el objetivo en el lado izquierdo del círculo verde, no en el tanque. Modo Inteligente, 40 ms, duración 6 s. INICIAR cuando el timer del mapa marque 1. No abras otra ventana.\n\n40 y 41 ya eran estables. Bajar de 39 fusiona toques y perdés la carrera.", 14, Color.rgb(175,175,185));
+        TextView notes = text("v1.11: el 0.261 de este video es un toque de dedo. El clicker no arrancó (seguía en INICIAR) y el ⊕ estaba en el helicóptero, debajo del círculo verde.\n\nPara bajarlo: zoom al máximo y cerrá el cartel. El centro del ⊕ va en el borde izquierdo del círculo verde, no en el tanque ni en el helicóptero. Modo Inteligente, 39 ms, duración 4 s.\n\nCuando el mapa marque 3, tocá ▶ en la barra mini. No abras el panel. Tiene que pasar a ■. 39 ms es el piso: más rápido el juego fusiona toques y el tiempo empeora. El contador no es el tiempo del tesoro.", 14, Color.rgb(175,175,185));
         notes.setPadding(0, dp(22), 0, 0);
         root.addView(notes);
 
