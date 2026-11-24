@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
         root.setPadding(dp(20), dp(20), dp(20), dp(20));
         root.setBackgroundColor(Color.rgb(16, 17, 20));
 
-        TextView title = text("Gabriel AutoClicker v1.12", 28, Color.WHITE);
+        TextView title = text("Gabriel AutoClicker v1.13", 28, Color.WHITE);
         title.setTypeface(null, 1);
         root.addView(title);
 
@@ -142,7 +142,7 @@ public class MainActivity extends Activity {
         });
         addWithTopMargin(root, hide, 10);
 
-        TextView notes = text("v1.12: en el video el clicker no arrancó (seguía en INICIAR) y el ⊕ estaba en el helicóptero, debajo de la lupa. 40 y 41 no eran el problema.\n\nInstalá encima. Entrá a Accesibilidad y apagá/prendé Gabriel AutoClicker una vez (hace falta para la captura).\n\nCómo cobrar: cerrá En exploración. Zoom al máximo. Cuando el reloj DEL MAPA diga 2, tocá T en la barra mini. No abras el panel. La barra pasa a LUPA, el ⊕ salta a la lupa y un segundo después dispara solo, 39 ms, 2 segundos.\n\nSi dice CERRÁ CARTEL, el popup sigue abierto: cerralo y tocá T cuando diga 2. Si dice REACTIVÁ, volvé a activar el servicio. 39 ms es el piso: más rápido Last Z fusiona los toques.", 14, Color.rgb(175,175,185));
+        TextView notes = text("v1.13: en el video el ▶ tocaba el helicóptero con el cartel abierto. El premio se lo llevaron en 0,078 s, en la lupa.\n\nInstalá encima. Si la barra dice REACTIVÁ, apagá y prendé el servicio una vez.\n\nMirá el helicóptero y tocá T o ▶. No apuntes. La barra muestra 3, después 2, y en el 1 dispara sola en la lupa. No toques el mapa mientras tanto.", 14, Color.rgb(175,175,185));
         notes.setPadding(0, dp(22), 0, 0);
         root.addView(notes);
 
