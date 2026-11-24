@@ -3,19 +3,15 @@ package com.gabriel.autoclicker;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.content.SharedPreferences;
-import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
-import android.hardware.HardwareBuffer;
-import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
-import android.view.Display;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -27,13 +23,10 @@ import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-
 /**
- * v1.13 — el video perdió porque el ▶ tocó el helicóptero con el cartel abierto.
- * El premio salió en la lupa, en 0,078 s. T o ▶ miran el reloj grande y
- * disparan solos cuando dice 1. El piso de Last Z sigue en 39 ms.
+ * v1.14 — la T no servía: el ▶ no clickeaba la mirilla y el premio
+ * se lo llevaron en 0,257 s. ▶ clickea el centro del ⊕ al instante.
+ * A 39 ms el siguiente toque cae dentro de 0,1 s. Más rápido Last Z los fusiona.
  */
 public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final String PREFS = "gabriel_autoclicker";
@@ -49,9 +42,6 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final long BACHE_LATE_MS = 8L;
     /** Por debajo de esto Last Z apaga el highlight aunque Android inyecte todo. */
     private static final int LASTZ_STABLE_MS = 39;
-    private static final int TREASURE_GAP_MS = 39;
-    private static final int TREASURE_BURST_MS = 1600;
-    private static final int TREASURE_GIVEUP_MS = 120000;
     private static volatile AutoClickAccessibilityServiceV18 instance;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -63,7 +53,6 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private LinearLayout miniRow;
     private TextView miniBar;
     private Button miniStart;
-    private Button miniTreasure;
     private LinearLayout panel;
     private TextView target;
     private TextView intervalText;
@@ -106,22 +95,6 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private int cancelledCount;
     private int rejectedCount;
 
-    private ExecutorService shotExec;
-    private boolean treasureActive;
-    private boolean treasureBurst;
-    private int treasureGen;
-    private boolean treasureLocked;
-    private float treasureX;
-    private float treasureY;
-    private String treasureStatus = "";
-    private boolean playFallback;
-    private int lastSecs = -1;
-    private int treasureMisses;
-    private boolean treasureDismissed;
-    private final Runnable treasureScan = this::captureTreasure;
-    private final Runnable treasureFire = this::fireTreasure;
-    private final Runnable treasureBackup = this::backupTreasure;
-
     public static AutoClickAccessibilityServiceV18 getInstance() {
         return instance;
     }
@@ -136,7 +109,6 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         durationSeconds = clampDuration(prefs.getInt(KEY_DURATION, 0));
         smartMode = prefs.getBoolean(KEY_SMART_MODE, true);
         ensureClickThread();
-        if (shotExec == null) shotExec = Executors.newSingleThreadExecutor();
         mainHandler.post(this::showControls);
     }
 
@@ -151,10 +123,6 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             clickThread.quitSafely();
             clickThread = null;
             clickHandler = null;
-        }
-        if (shotExec != null) {
-            shotExec.shutdownNow();
-            shotExec = null;
         }
         instance = null;
         super.onDestroy();
@@ -213,40 +181,13 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         miniStart.setMinimumHeight(0);
         miniStart.setOnClickListener(v -> {
             if (running) stopClicking("Detenido");
-            else if (target == null) {
-                if (rateText != null) rateText.setText("Primero agregá el objetivo.");
-            } else if (treasureActive) {
-                if ((lastSecs == 0 || lastSecs == 1) && treasureLocked) fireTreasure();
-                else if (lastSecs >= 2) setStatus("Esperá. El reloj dice " + lastSecs + ". Dispara solo en el 1.");
-                else setStatus("Buscando el reloj. No toques el mapa.");
-            } else {
-                beginTreasure(true);
-            }
+            else startClicking();
         });
         LinearLayout.LayoutParams startLp = new LinearLayout.LayoutParams(dp(36), dp(32));
         startLp.leftMargin = dp(4);
         miniRow.addView(miniStart, startLp);
 
-        miniTreasure = miniButton("T");
-        miniTreasure.setTextSize(13);
-        miniTreasure.setMinWidth(0);
-        miniTreasure.setMinHeight(0);
-        miniTreasure.setMinimumWidth(0);
-        miniTreasure.setMinimumHeight(0);
-        miniTreasure.setOnClickListener(v -> {
-            if (treasureActive) {
-                cancelTreasure();
-                if (running) stopClicking("Detenido");
-                else setStatus("Tesoro cancelado.");
-            } else {
-                beginTreasure(false);
-            }
-        });
-        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(dp(36), dp(32));
-        tLp.leftMargin = dp(4);
-        miniRow.addView(miniTreasure, tLp);
-
-        miniParams = overlayParams(dp(210), dp(40), true);
+        miniParams = overlayParams(dp(150), dp(40), true);
         miniParams.gravity = Gravity.TOP | Gravity.START;
         miniParams.x = dp(8);
         miniParams.y = dp(210);
@@ -266,7 +207,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = label("GA v1.13", 14, Color.WHITE);
+        TextView title = label("GA v1.14", 14, Color.WHITE);
         title.setTypeface(null, 1);
         header.addView(title);
         TextView drag = label("   ⇕ ARRASTRAR", 9, Color.rgb(178, 168, 205));
@@ -313,7 +254,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             refreshMiniBar();
             if (rateText != null) {
                 rateText.setText(smartMode
-                        ? "Inteligente: no baja de 39 ms. 40 ms entra en RUSH 38/39."
+                        ? "Inteligente: no baja de 39 ms. Así el toque entra en 0,1 s."
                         : "Turbo RAW fuerza el intervalo pedido, sin piso.");
             }
         });
@@ -378,7 +319,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         collapseLp.topMargin = dp(5);
         panel.addView(collapse, collapseLp);
 
-        rateText = label("Tesoro: mirá el helicóptero y tocá T o ▶. No apuntes. Espera el 1 y dispara en la lupa.", 9, Color.rgb(170, 170, 180));
+        rateText = label("Poné el ⊕ en la lupa verde. Cuando el mapa diga 1, tocá ▶. Pasa a ■ y el toque entra en 0,1 s.", 9, Color.rgb(170, 170, 180));
         rateText.setPadding(0, dp(5), 0, 0);
         panel.addView(rateText);
 
@@ -470,24 +411,21 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private void startClicking() {
-        if (target == null || targetParams == null) return;
-        beginTreasure(true);
-    }
-
-    private void startManual() {
-        if (target == null || targetParams == null) return;
+        if (target == null || targetParams == null) {
+            if (rateText != null) rateText.setText("Primero agregá el objetivo.");
+            return;
+        }
         saveTargetCenter();
         float x = targetParams.x + targetParams.width / 2f;
         float y = targetParams.y + targetParams.height / 2f;
         int burst = durationSeconds > 0 ? durationSeconds * 1000 : 0;
-        startClickingAt(x, y, burst, false);
+        startClickingAt(x, y, burst);
     }
 
-    private void startClickingAt(float x, float y, int burstMs, boolean treasure) {
+    private void startClickingAt(float x, float y, int burstMs) {
         if (running) return;
         ensureClickThread();
         running = true;
-        treasureBurst = treasure;
         epoch++;
         final int epochSnap = epoch;
         totalInjected = 0;
@@ -502,10 +440,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         clickY = y;
 
         setTargetTouchable(false);
-        if (target != null) {
-            target.setAlpha(treasure ? 0f : 0.22f);
-            if (treasure) target.setVisibility(View.INVISIBLE);
-        }
+        if (target != null) target.setAlpha(0.55f);
         if (startStopButton != null) startStopButton.setText("DETENER");
         if (targetButton != null) targetButton.setEnabled(false);
         if (smartModeButton != null) smartModeButton.setEnabled(false);
@@ -513,9 +448,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         if (durationSeek != null) durationSeek.setEnabled(false);
         refreshMiniBar();
         if (rateText != null) {
-            int strokes = Math.max(1, GestureDescription.getMaxStrokeCount());
-            rateText.setText((treasure ? "Tesoro · " : "Ejecutando · ") + cadenceLabel() + " · lote " + strokes
-                    + ". Inyectados ≠ clicks de Last Z.");
+            rateText.setText("Ejecutando · " + cadenceLabel() + ". El ⊕ es el clic.");
         }
         if (panel != null) panel.setVisibility(View.GONE);
         clickHandler.post(() -> beginEngine(epochSnap));
@@ -523,7 +456,6 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
 
     private void stopClicking(final String message) {
         running = false;
-        treasureBurst = false;
         epoch++;
         if (clickHandler != null) clickHandler.removeCallbacksAndMessages(null);
         if (Looper.myLooper() == Looper.getMainLooper()) showStopped(message);
@@ -531,16 +463,6 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private void showStopped(String message) {
-        treasureActive = false;
-        treasureLocked = false;
-        treasureStatus = "";
-        lastSecs = -1;
-        playFallback = false;
-        treasureMisses = 0;
-        treasureDismissed = false;
-        mainHandler.removeCallbacks(treasureScan);
-        mainHandler.removeCallbacks(treasureFire);
-        mainHandler.removeCallbacks(treasureBackup);
         if (startStopButton != null) startStopButton.setText("INICIAR");
         if (targetButton != null) targetButton.setEnabled(true);
         if (smartModeButton != null) smartModeButton.setEnabled(true);
@@ -634,46 +556,46 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
 
         rejectStreak = 0;
         nextOrdinal = batch.startOrdinal + batch.count;
+        totalInjected += batch.count;
         nextDownIdeal = d0 + batch.periodMs;
         activeGap = batch.lastGapMs;
-        // El próximo gesto queda listo mientras este sigue inyectándose.
         pending = buildFrom(nextOrdinal, nextDownIdeal);
-        final long watchMs = batch.periodMs + 120L;
-        clickHandler.postDelayed(() -> onWatchdog(token, epochSnap), watchMs);
+        final int handoffToken = token;
+        // El lote siguiente sale en el ms justo, sin esperar el callback.
+        // Un callback tarde abría un hueco de más de 0,1 s entre toques.
+        clickHandler.postAtTime(() -> handoff(handoffToken, epochSnap), nextDownIdeal);
+        clickHandler.postDelayed(() -> onWatchdog(token, epochSnap), batch.periodMs + 80L);
         publishStats();
     }
 
-    private void onBatchFinished(int token, int epochSnap, int count, boolean completed) {
-        if (epochSnap != epoch || token != batchToken || !batchInFlight) return;
+    private void handoff(int token, int epochSnap) {
+        if (epochSnap != epoch || token != batchToken || !running) return;
         batchInFlight = false;
         batchToken++;
-        if (!running) return;
-        if (completed) {
-            totalInjected += count;
-        } else {
-            cancelledCount++;
-            bacheCount++;
-            // No rebobinar ni reventar los mismos toques: seguir la fase, un hueco más.
-            nextDownIdeal = SystemClock.uptimeMillis() + Math.max(16, activeGap);
-            pending = null;
-        }
-        long now = SystemClock.uptimeMillis();
-        long when = Math.max(now, nextDownIdeal);
-        // Programar primero. Recién después tocar la UI, y en el otro hilo.
-        clickHandler.postAtTime(this::dispatchPending, when);
+        dispatchPending();
+    }
+
+    private void onBatchFinished(int token, int epochSnap, int count, boolean completed) {
+        if (epochSnap != epoch || token != batchToken) return;
+        if (completed) return;
+        batchInFlight = false;
+        batchToken++;
+        cancelledCount++;
+        bacheCount++;
+        pending = null;
+        nextDownIdeal = SystemClock.uptimeMillis() + 27L;
+        clickHandler.postDelayed(this::dispatchPending, 27L);
         publishStats();
     }
 
     private void onWatchdog(int token, int epochSnap) {
         if (epochSnap != epoch || token != batchToken || !batchInFlight || !running) return;
-        // El callback no llegó. El gesto ya debería haber terminado; soltar el tren
-        // sin ráfaga. Un dispatch nuevo cancela al zombi si todavía existiera.
         batchInFlight = false;
         batchToken++;
         bacheCount++;
         cancelledCount++;
-        nextDownIdeal = SystemClock.uptimeMillis();
         pending = null;
+        nextDownIdeal = SystemClock.uptimeMillis();
         dispatchPending();
     }
 
@@ -738,11 +660,8 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private int gapFor(long absTime, int ordinal) {
-        if (treasureBurst) return TREASURE_GAP_MS;
         if (!smartMode) return intervalMs;
-        if (intervalMs == 40 && rushAt(absTime)) {
-            return ((ordinal & 1) == 0) ? 38 : 39;
-        }
+        if (intervalMs == 40 && rushAt(absTime)) return LASTZ_STABLE_MS;
         return Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS));
     }
 
@@ -785,8 +704,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private String cadenceLabel() {
-        if (treasureBurst) return "TESORO 39";
-        if (smartMode && intervalMs == 40 && smartRushActive()) return "RUSH 38/39";
+        if (smartMode && intervalMs == 40 && smartRushActive()) return "39 ms";
         if (smartMode && intervalMs == 40) return "40 ms";
         int gap = smartMode ? Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS)) : intervalMs;
         if (gap != intervalMs) return intervalMs + "→" + gap + " ms";
@@ -799,33 +717,23 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
 
     private void refreshMiniBar() {
         if (miniBar == null) return;
-        if (treasureActive && !running) {
-            miniBar.setText(treasureStatus.isEmpty() ? "BUSCA" : treasureStatus);
-            miniBar.setTextColor(Color.rgb(255, 214, 102));
-        } else {
-            String mode = smartMode ? (smartRushActive() ? "I⚡" : "I") : "R";
-            int shown = intervalMs;
-            if (treasureBurst) shown = TREASURE_GAP_MS;
-            else if (smartMode && !(intervalMs == 40 && smartRushActive())) {
-                shown = Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS));
-            }
-            miniBar.setText("G " + shown + "ms " + mode);
-            miniBar.setTextColor(running ? Color.rgb(170, 255, 190) : Color.WHITE);
+        String mode = smartMode ? (smartRushActive() ? "I⚡" : "I") : "R";
+        int shown = intervalMs;
+        if (smartMode && !(intervalMs == 40 && smartRushActive())) {
+            shown = Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS));
         }
+        miniBar.setText(running ? ("VA " + shown) : ("G " + shown + "ms " + mode));
+        miniBar.setTextColor(running ? Color.rgb(170, 255, 190) : Color.WHITE);
         if (miniStart != null) {
             miniStart.setText(running ? "■" : "▶");
             miniStart.setTextColor(running ? Color.rgb(170, 255, 190) : Color.WHITE);
-        }
-        if (miniTreasure != null) {
-            miniTreasure.setText(treasureActive ? "×" : "T");
-            miniTreasure.setTextColor(treasureActive ? Color.rgb(255, 214, 102) : Color.WHITE);
         }
     }
 
     private void refreshIntervalText() {
         if (intervalText == null) return;
         if (smartMode && intervalMs == 40) {
-            intervalText.setText("40 ms · RUSH 10s: 38/39 · ~26/s");
+            intervalText.setText("40 ms · piso 39 · el toque entra en 0,1 s");
             return;
         }
         int gap = smartMode ? Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS)) : intervalMs;
@@ -1015,7 +923,6 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         miniRow = null;
         miniBar = null;
         miniStart = null;
-        miniTreasure = null;
         panel = null;
         target = null;
         miniParams = null;
@@ -1033,504 +940,6 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private int clampDuration(int value) { return Math.max(0, Math.min(3600, value)); }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
 
-    private void beginTreasure(boolean fromPlay) {
-        if (target == null) {
-            setStatus("Primero agregá el objetivo.");
-            return;
-        }
-        if (running) stopClicking("Detenido");
-        if (panel != null) panel.setVisibility(View.GONE);
-        treasureGen++;
-        treasureActive = true;
-        treasureLocked = false;
-        treasureBurst = false;
-        playFallback = fromPlay;
-        lastSecs = -1;
-        treasureMisses = 0;
-        treasureDismissed = false;
-        treasureStatus = "BUSCA";
-        refreshMiniBar();
-        setStatus(fromPlay
-                ? "Miro si hay tesoro. Si no hay, clickea donde está el ⊕."
-                : "T armado. No toques el mapa. Dispara solo cuando el reloj grande diga 1.");
-        if (Build.VERSION.SDK_INT < 30) {
-            treasureActive = false;
-            treasureStatus = "";
-            refreshMiniBar();
-            setStatus("Este Android no deja capturar. Poné el ⊕ en la lupa y ▶ cuando diga 1.");
-            return;
-        }
-        mainHandler.removeCallbacks(treasureScan);
-        mainHandler.removeCallbacks(treasureFire);
-        mainHandler.removeCallbacks(treasureBackup);
-        mainHandler.post(treasureScan);
-        mainHandler.postDelayed(treasureBackup, TREASURE_GIVEUP_MS);
-    }
-
-    private void cancelTreasure() {
-        treasureGen++;
-        treasureActive = false;
-        treasureLocked = false;
-        treasureStatus = "";
-        lastSecs = -1;
-        playFallback = false;
-        treasureMisses = 0;
-        treasureDismissed = false;
-        mainHandler.removeCallbacks(treasureScan);
-        mainHandler.removeCallbacks(treasureFire);
-        mainHandler.removeCallbacks(treasureBackup);
-        if (target != null && !running) {
-            target.setVisibility(View.VISIBLE);
-            target.setAlpha(1f);
-        }
-        if (miniRow != null && !running) miniRow.setVisibility(View.VISIBLE);
-        refreshMiniBar();
-    }
-
-    private void captureTreasure() {
-        if (!treasureActive || running) return;
-        if (Build.VERSION.SDK_INT < 30 || shotExec == null) return;
-        if (target != null) target.setVisibility(View.INVISIBLE);
-        if (miniRow != null) miniRow.setVisibility(View.INVISIBLE);
-        final int gen = treasureGen;
-        try {
-            takeScreenshot(Display.DEFAULT_DISPLAY, shotExec, new TakeScreenshotCallback() {
-                @Override
-                public void onSuccess(ScreenshotResult result) {
-                    Bitmap soft = null;
-                    HardwareBuffer buffer = result.getHardwareBuffer();
-                    try {
-                        Bitmap hw = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
-                        if (hw != null) {
-                            soft = hw.copy(Bitmap.Config.ARGB_8888, false);
-                            hw.recycle();
-                        }
-                    } catch (RuntimeException ignored) {
-                        soft = null;
-                    } finally {
-                        try { buffer.close(); } catch (Exception ignored) {}
-                    }
-                    final Bitmap shot = soft;
-                    mainHandler.post(() -> deliverShot(gen, shot, 0));
-                }
-
-                @Override
-                public void onFailure(int errorCode) {
-                    mainHandler.post(() -> deliverShot(gen, null, errorCode));
-                }
-            });
-        } catch (RuntimeException ex) {
-            restoreOverlays();
-            treasureStatus = "FALLO";
-            refreshMiniBar();
-            scheduleScan(700);
-        }
-    }
-
-    private void deliverShot(int gen, Bitmap shot, int error) {
-        if (gen != treasureGen || !treasureActive || running) {
-            if (shot != null) shot.recycle();
-            return;
-        }
-        restoreOverlays();
-        if (shot == null) {
-            treasureStatus = error == 2 ? "REACTIVÁ" : "BUSCA";
-            refreshMiniBar();
-            if (error == 2) setStatus("Reactivá Gabriel AutoClicker en Accesibilidad (la captura es nueva).");
-            scheduleScan(error == 3 ? 700 : 500);
-            return;
-        }
-        try {
-            onTreasureBitmap(shot);
-        } finally {
-            shot.recycle();
-        }
-    }
-
-    private void restoreOverlays() {
-        if (running) return;
-        if (target != null) target.setVisibility(View.VISIBLE);
-        if (miniRow != null) miniRow.setVisibility(View.VISIBLE);
-    }
-
-    private void scheduleScan(int delayMs) {
-        if (!treasureActive || running) return;
-        mainHandler.removeCallbacks(treasureScan);
-        mainHandler.postDelayed(treasureScan, delayMs);
-    }
-
-    private void onTreasureBitmap(Bitmap bmp) {
-        int secs = readSeconds(bmp);
-        if (secs >= 0) lastSecs = secs;
-        boolean popup = popupOpen(bmp);
-        int[] bubble = popup ? null : findBubble(bmp);
-        boolean interest = popup || secs >= 0 || (bubble != null && bubble[3] >= 50);
-        if (interest) playFallback = false;
-
-        if (popup) {
-            treasureStatus = "CERRÁ";
-            refreshMiniBar();
-            if (!treasureDismissed) {
-                treasureDismissed = true;
-                performGlobalAction(GLOBAL_ACTION_BACK);
-                setStatus("Cierro el cartel. No toques.");
-            }
-            scheduleScan(480);
-            return;
-        }
-
-        if (bubble != null && bubble[3] >= 70) {
-            float aimX = bubble[0];
-            float aimY = bubble[1];
-            boolean strong = bubble[3] >= 100;
-            if (!treasureLocked || strong || Math.hypot(aimX - treasureX, aimY - treasureY) < 140f) {
-                treasureLocked = true;
-                treasureX = aimX;
-                treasureY = aimY;
-                moveTargetTo(aimX, aimY);
-            }
-        }
-
-        if ((secs == 1 || secs == 0) && treasureLocked) {
-            fireTreasure();
-            return;
-        }
-        if (secs >= 2 && secs <= 3) {
-            treasureStatus = Integer.toString(secs);
-            refreshMiniBar();
-            setStatus("Reloj en " + secs + ". No toques. Dispara en el 1.");
-            scheduleScan(320);
-            return;
-        }
-        if (treasureLocked) {
-            treasureStatus = "LUPA";
-            refreshMiniBar();
-            scheduleScan(420);
-            return;
-        }
-        treasureMisses++;
-        if (playFallback && treasureMisses >= 2) {
-            treasureActive = false;
-            playFallback = false;
-            mainHandler.removeCallbacks(treasureScan);
-            mainHandler.removeCallbacks(treasureFire);
-            mainHandler.removeCallbacks(treasureBackup);
-            treasureStatus = "";
-            refreshMiniBar();
-            startManual();
-            return;
-        }
-        treasureStatus = "BUSCA";
-        refreshMiniBar();
-        scheduleScan(450);
-    }
-
-    private void backupTreasure() {
-        if (!treasureActive || running) return;
-        cancelTreasure();
-        setStatus("No vi el 1. Volvé al helicóptero y tocá T otra vez.");
-        if (miniBar != null) {
-            miniBar.setText("OTRA VEZ");
-            miniBar.setTextColor(Color.rgb(255, 214, 102));
-        }
-    }
-
-    private void fireTreasure() {
-        if (!treasureActive || running || !treasureLocked) return;
-        mainHandler.removeCallbacks(treasureScan);
-        mainHandler.removeCallbacks(treasureFire);
-        mainHandler.removeCallbacks(treasureBackup);
-        treasureStatus = "YA";
-        refreshMiniBar();
-        startClickingAt(treasureX, treasureY, TREASURE_BURST_MS, true);
-    }
-
-    private void nudgeTargetAboveHelicopter() {
-        if (targetParams == null) return;
-        int w = getResources().getDisplayMetrics().widthPixels;
-        int h = getResources().getDisplayMetrics().heightPixels;
-        float x = targetParams.x + targetParams.width / 2f + w * 0.046f;
-        float y = targetParams.y + targetParams.height / 2f - h * 0.094f;
-        moveTargetTo(x, y);
-        treasureX = x;
-        treasureY = y;
-    }
-
-    private void moveTargetTo(float x, float y) {
-        if (target == null || targetParams == null || wm == null) return;
-        targetParams.x = Math.round(x - targetParams.width / 2f);
-        targetParams.y = Math.round(y - targetParams.height / 2f);
-        clampToScreen(targetParams);
-        try { wm.updateViewLayout(target, targetParams); } catch (Exception ignored) {}
-    }
-
-    private boolean popupOpen(Bitmap bmp) {
-        int w = bmp.getWidth();
-        int h = bmp.getHeight();
-        int cream = 0;
-        int n = 0;
-        int y0 = (int) (h * 0.40f);
-        int y1 = (int) (h * 0.56f);
-        int x0 = (int) (w * 0.16f);
-        int x1 = (int) (w * 0.72f);
-        for (int y = y0; y < y1; y += 8) {
-            for (int x = x0; x < x1; x += 8) {
-                int p = bmp.getPixel(x, y);
-                int r = (p >> 16) & 255;
-                int g = (p >> 8) & 255;
-                int b = p & 255;
-                if (r > 228 && g > 222 && b > 210 && Math.abs(r - g) < 18 && (g - b) < 30 && (r - b) < 36) cream++;
-                n++;
-            }
-        }
-        return n > 0 && cream * 100 > n * 8;
-    }
-
-    /** Centro de la lupa: anillo de 60–76 px en la franja del mapa, no el helicóptero. */
-    private int[] findBubble(Bitmap bmp) {
-        int w = bmp.getWidth();
-        int h = bmp.getHeight();
-        int y0 = (int) (h * 0.36f);
-        int y1 = (int) (h * 0.54f);
-        int x0 = (int) (w * 0.20f);
-        int x1 = (int) (w * 0.72f);
-        if (y1 <= y0 + 40 || x1 <= x0 + 40) return null;
-        int bw = x1 - x0;
-        int bh = y1 - y0;
-        int[] pix = new int[bw * bh];
-        bmp.getPixels(pix, 0, bw, x0, y0, bw, bh);
-        int step = 4;
-        int gw = bw / step;
-        int gh = bh / step;
-        if (gw < 20 || gh < 20) return null;
-        int[] lum = new int[gw * gh];
-        for (int gy = 0; gy < gh; gy++) {
-            int sy = gy * step;
-            int row = sy * bw;
-            int dest = gy * gw;
-            for (int gx = 0; gx < gw; gx++) {
-                int p = pix[row + gx * step];
-                lum[dest + gx] = (((p >> 16) & 255) + ((p >> 8) & 255) + (p & 255)) / 3;
-            }
-        }
-        int[] mag = new int[gw * gh];
-        for (int gy = 1; gy < gh - 1; gy++) {
-            for (int gx = 1; gx < gw - 1; gx++) {
-                int i = gy * gw + gx;
-                int dx = lum[i + 1] - lum[i - 1];
-                int dy = lum[i + gw] - lum[i - gw];
-                mag[i] = Math.abs(dx) + Math.abs(dy);
-            }
-        }
-        int bestS = 0;
-        int bestX = -1;
-        int bestY = -1;
-        int bestR = 0;
-        int[] radii = {15, 19};
-        for (int rad : radii) {
-            for (int cy = rad + 1; cy < gh - rad - 1; cy += 2) {
-                for (int cx = rad + 1; cx < gw - rad - 1; cx += 2) {
-                    int ring = 0;
-                    for (int k = 0; k < 16; k++) {
-                        double a = k * (Math.PI / 8.0);
-                        int sx = cx + (int) Math.round(rad * Math.cos(a));
-                        int sy = cy + (int) Math.round(rad * Math.sin(a));
-                        ring += mag[sy * gw + sx];
-                    }
-                    int inner = 0;
-                    int ir = Math.max(3, rad / 2);
-                    for (int k = 0; k < 8; k++) {
-                        double a = k * (Math.PI / 4.0);
-                        int sx = cx + (int) Math.round(ir * Math.cos(a));
-                        int sy = cy + (int) Math.round(ir * Math.sin(a));
-                        inner += mag[sy * gw + sx];
-                    }
-                    int score = ring / 16 - inner / 8;
-                    if (score > bestS) {
-                        bestS = score;
-                        bestX = x0 + cx * step;
-                        bestY = y0 + cy * step;
-                        bestR = rad * step;
-                    }
-                }
-            }
-        }
-        if (bestX < 0 || bestS < 50) return null;
-        return new int[]{bestX, bestY, bestR, bestS};
-    }
-
-    /** 00:00:0X grande y blanco. 1, 2, 3 o 0. -1 si no está ese reloj. */
-    private static final int[][] DIGIT = {
-            {13, 78, 100, 84, 19, 70, 95, 24, 79, 74, 95, 73, 0, 49, 97, 100, 72, 0, 44, 100, 96, 73, 0, 52, 99, 78, 90, 12, 74, 84, 21, 87, 98, 94, 30},
-            {0, 0, 28, 70, 65, 42, 72, 100, 100, 82, 79, 40, 39, 100, 96, 0, 0, 39, 100, 99, 0, 0, 40, 100, 100, 0, 0, 48, 100, 100, 29, 0, 46, 96, 94},
-            {20, 78, 100, 90, 35, 81, 85, 26, 64, 96, 16, 13, 0, 47, 99, 0, 0, 30, 96, 52, 0, 46, 99, 55, 0, 42, 100, 63, 12, 12, 95, 100, 100, 100, 100},
-            {30, 81, 82, 58, 13, 82, 60, 25, 91, 62, 0, 2, 31, 88, 47, 0, 13, 81, 95, 29, 4, 2, 0, 56, 95, 91, 49, 9, 67, 96, 46, 92, 94, 92, 33}
-    };
-
-    private int readSeconds(Bitmap bmp) {
-        int w = bmp.getWidth();
-        int h = bmp.getHeight();
-        int y0 = (int) (h * 0.22f);
-        int y1 = (int) (h * 0.50f);
-        int x0 = (int) (w * 0.28f);
-        int x1 = (int) (w * 0.78f);
-        if (y1 <= y0 + 40 || x1 <= x0 + 40) return -1;
-        int[] row = new int[y1 - y0];
-        for (int y = y0; y < y1; y++) {
-            int c = 0;
-            for (int x = x0; x < x1; x += 2) {
-                if (isTimerWhite(bmp.getPixel(x, y), 200, 185)) c++;
-            }
-            row[y - y0] = c;
-        }
-        int best = -1;
-        int bestDist = 999;
-        int s = -1;
-        for (int i = 0; i < row.length; i++) {
-            if (row[i] > 8) {
-                if (s < 0) s = i;
-            } else if (s >= 0) {
-                int read = readBand(bmp, y0 + s, y0 + i, x0, x1);
-                if (read >= 0) {
-                    int dist = lastDigitDist;
-                    if (dist < bestDist) {
-                        bestDist = dist;
-                        best = read;
-                    }
-                }
-                s = -1;
-            }
-        }
-        if (s >= 0) {
-            int read = readBand(bmp, y0 + s, y0 + row.length, x0, x1);
-            if (read >= 0 && lastDigitDist < bestDist) best = read;
-        }
-        return best;
-    }
-
-    private int lastDigitDist = 999;
-
-    private int readBand(Bitmap bmp, int by0, int by1, int x0, int x1) {
-        int bh = by1 - by0;
-        if (bh < 26 || bh > 110) return -1;
-        int ink = Math.max(3, bh / 10);
-        int[] edges = new int[24];
-        int n = 0;
-        int run = -1;
-        for (int x = x0; x < x1; x++) {
-            int c = 0;
-            for (int y = by0; y < by1; y++) {
-                if (isTimerWhite(bmp.getPixel(x, y), 200, 180)) c++;
-            }
-            boolean on = c >= ink;
-            if (on && run < 0) run = x;
-            if (!on && run >= 0) {
-                if (n <= 20 && x - run >= 4) {
-                    edges[n++] = run;
-                    edges[n++] = x;
-                }
-                run = -1;
-            }
-        }
-        if (run >= 0 && n <= 20 && x1 - run >= 4) {
-            edges[n++] = run;
-            edges[n++] = x1;
-        }
-        int glyphs = n / 2;
-        int[] g0 = new int[10];
-        int[] g1 = new int[10];
-        int gc = 0;
-        for (int i = 0; i < glyphs && gc < 10; i++) {
-            int a = edges[i * 2];
-            int b = edges[i * 2 + 1];
-            if (gc > 0) {
-                int gap = a - g1[gc - 1];
-                int w1 = g1[gc - 1] - g0[gc - 1];
-                int w2 = b - a;
-                if (gap <= 8 && w1 < 26 && w2 < 26) {
-                    g1[gc - 1] = b;
-                    continue;
-                }
-            }
-            g0[gc] = a;
-            g1[gc] = b;
-            gc++;
-        }
-        if (gc != 8) return -1;
-        int[] widths = new int[8];
-        for (int i = 0; i < 8; i++) widths[i] = g1[i] - g0[i];
-        int[] sorted = widths.clone();
-        java.util.Arrays.sort(sorted);
-        int med = sorted[4];
-        if (med < 18) return -1;
-        if (widths[2] > med * 0.6f || widths[5] > med * 0.6f) return -1;
-        int[] zero = glyphFeat(bmp, g0[0], g1[0], by0, by1);
-        if (digitDistance(zero, 0) > 22) return -1;
-        int[] last = glyphFeat(bmp, g0[7], g1[7], by0, by1);
-        int bestD = -1;
-        int best = 999;
-        int second = 999;
-        for (int d = 0; d < 4; d++) {
-            int dist = digitDistance(last, d);
-            if (dist < best) {
-                second = best;
-                best = dist;
-                bestD = d;
-            } else if (dist < second) {
-                second = dist;
-            }
-        }
-        if (bestD < 0 || best > 16 || second - best < 10) return -1;
-        lastDigitDist = best;
-        return bestD;
-    }
-
-    private int[] glyphFeat(Bitmap bmp, int x0, int x1, int y0, int y1) {
-        int gw = Math.max(1, x1 - x0);
-        int gh = Math.max(1, y1 - y0);
-        int[] feat = new int[35];
-        int i = 0;
-        for (int gy = 0; gy < 7; gy++) {
-            for (int gx = 0; gx < 5; gx++) {
-                int sx0 = x0 + gx * gw / 5;
-                int sx1 = Math.max(x0 + (gx + 1) * gw / 5, sx0 + 1);
-                int sy0 = y0 + gy * gh / 7;
-                int sy1 = Math.max(y0 + (gy + 1) * gh / 7, sy0 + 1);
-                int c = 0;
-                int n = 0;
-                for (int y = sy0; y < sy1 && y < bmp.getHeight(); y++) {
-                    for (int x = sx0; x < sx1 && x < bmp.getWidth(); x++) {
-                        n++;
-                        if (isTimerWhite(bmp.getPixel(x, y), 186, 171)) c++;
-                    }
-                }
-                feat[i++] = n == 0 ? 0 : c * 100 / n;
-            }
-        }
-        return feat;
-    }
-
-    private int digitDistance(int[] feat, int digit) {
-        int s = 0;
-        int[] t = DIGIT[digit];
-        for (int i = 0; i < 35; i++) s += Math.abs(feat[i] - t[i]);
-        return s / 35;
-    }
-
-    private boolean isTimerWhite(int p, int min, int minB) {
-        int r = (p >> 16) & 255;
-        int g = (p >> 8) & 255;
-        int b = p & 255;
-        return r >= min && g >= min && b >= minB;
-    }
-
-    private int clampInt(int v, int lo, int hi) {
-        return Math.max(lo, Math.min(hi, v));
-    }
-
-    private void setStatus(String message) {
-        if (rateText != null) rateText.setText(message);
-    }
 
     private static final class BuiltBatch {
         final GestureDescription gesture;
