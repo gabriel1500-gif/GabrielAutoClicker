@@ -24,9 +24,11 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 /**
- * v1.14 — la T no servía: el ▶ no clickeaba la mirilla y el premio
- * se lo llevaron en 0,257 s. ▶ clickea el centro del ⊕ al instante.
- * A 39 ms el siguiente toque cae dentro de 0,1 s. Más rápido Last Z los fusiona.
+ * v1.15 — los toques ya no se cortan entre tandas.
+ * La tanda siguiente sale cuando la anterior soltó el dedo, no antes:
+ * si sale antes, Android cancela los últimos toques y ahí está el hueco
+ * que te deja fuera. El ritmo sigue en 39 ms, que es lo más junto que
+ * Last Z cuenta cada toque por separado.
  */
 public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final String PREFS = "gabriel_autoclicker";
@@ -39,7 +41,6 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final String KEY_TARGET_ENABLED = "target_enabled";
 
     private static final long SMART_RUSH_WINDOW_MS = 10000L;
-    private static final long BACHE_LATE_MS = 8L;
     /** Por debajo de esto Last Z apaga el highlight aunque Android inyecte todo. */
     private static final int LASTZ_STABLE_MS = 39;
     private static volatile AutoClickAccessibilityServiceV18 instance;
@@ -85,9 +86,10 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private long nextDownIdeal;
     private int batchToken;
     private boolean batchInFlight;
-    private BuiltBatch pending;
     private int rejectStreak;
-    private int activeGap = 40;
+    private int activeGap = 39;
+    /** Cuánto tarda Android en soltar el dedo después de lo que pedimos. */
+    private long injectionLagMs = 28L;
 
     private long totalInjected;
     private int bacheCount;
@@ -130,7 +132,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
 
     private void ensureClickThread() {
         if (clickThread != null) return;
-        clickThread = new HandlerThread("gabriel-click", Process.THREAD_PRIORITY_URGENT_DISPLAY);
+        clickThread = new HandlerThread("gabriel-click", Process.THREAD_PRIORITY_URGENT_AUDIO);
         clickThread.start();
         clickHandler = new Handler(clickThread.getLooper());
     }
@@ -207,7 +209,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = label("GA v1.14", 14, Color.WHITE);
+        TextView title = label("GA v1.15", 14, Color.WHITE);
         title.setTypeface(null, 1);
         header.addView(title);
         TextView drag = label("   ⇕ ARRASTRAR", 9, Color.rgb(178, 168, 205));
@@ -254,7 +256,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             refreshMiniBar();
             if (rateText != null) {
                 rateText.setText(smartMode
-                        ? "Inteligente: no baja de 39 ms. Así el toque entra en 0,1 s."
+                        ? "Inteligente: toques parejos cada 39 ms, sin pausas."
                         : "Turbo RAW fuerza el intervalo pedido, sin piso.");
             }
         });
@@ -483,55 +485,59 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
 
     private void beginEngine(int epochSnap) {
         if (!running || epochSnap != epoch) return;
-        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY);
+        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
         nextOrdinal = 0;
         nextDownIdeal = SystemClock.uptimeMillis();
         batchToken++;
         batchInFlight = false;
-        pending = null;
         rejectStreak = 0;
         dispatchPending();
     }
 
     private void dispatchPending() {
-        if (!running) return;
+        if (!running || batchInFlight) return;
         long now = SystemClock.uptimeMillis();
         if (stopAtUptime > 0 && now >= stopAtUptime) {
             stopClicking("Finalizado");
             return;
         }
-        if (batchInFlight) return;
 
-        if (pending == null || pending.startOrdinal != nextOrdinal) {
-            long anchor = nextDownIdeal > 0 ? Math.max(now, nextDownIdeal) : now;
-            pending = buildFrom(nextOrdinal, anchor);
+        long skew = nextDownIdeal - now;
+        if (skew > 40) {
+            // Despertamos antes. Esperar: adelantar el toque lo fusiona con el anterior.
+            clickHandler.postAtTime(this::dispatchPending, nextDownIdeal - 30);
+            return;
         }
-        if (pending == null || pending.count <= 0) {
+        if (skew < 0) {
+            long late = -skew;
+            if (late > worstLateMs) worstLateMs = late;
+            if (late > 8) bacheCount++;
+            nextDownIdeal = now;
+            skew = 0;
+        }
+
+        final BuiltBatch batch = buildFrom(nextOrdinal, skew, nextDownIdeal);
+        if (batch == null || batch.count <= 0 || batch.gesture == null) {
             stopClicking("Finalizado");
             return;
         }
 
-        long late = nextDownIdeal > 0 ? now - nextDownIdeal : 0L;
-        if (late > BACHE_LATE_MS) {
-            bacheCount++;
-            if (late > worstLateMs) worstLateMs = late;
-        }
-
-        final BuiltBatch batch = pending;
-        pending = null;
-        final int token = ++batchToken;
+        final int token = batchToken + 1;
         final int epochSnap = epoch;
+        final long dispatchedAt = now;
         batchInFlight = true;
-        final long d0 = SystemClock.uptimeMillis();
         boolean accepted;
         try {
             accepted = dispatchGesture(batch.gesture, new GestureResultCallback() {
                 @Override public void onCompleted(GestureDescription gestureDescription) {
-                    onBatchFinished(token, epochSnap, batch.count, true);
+                    learnLag(dispatchedAt, batch.fingerUpRel);
+                    // Soltar el hilo del aviso antes de pedir la tanda siguiente.
+                    // Si no, Android a veces todavía tiene el dedo y rechaza el toque.
+                    clickHandler.post(() -> handoff(token, epochSnap));
                 }
 
                 @Override public void onCancelled(GestureDescription gestureDescription) {
-                    onBatchFinished(token, epochSnap, batch.count, false);
+                    clickHandler.post(() -> onBatchFinished(token, epochSnap));
                 }
             }, clickHandler);
         } catch (RuntimeException ex) {
@@ -539,53 +545,60 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         }
 
         if (!accepted) {
+            // El dedo anterior sigue abajo. Reintentar enseguida, sin tirar el reloj.
             batchInFlight = false;
             rejectedCount++;
             rejectStreak++;
-            pending = batch;
-            long backoff = rejectStreak >= 5 ? 20L : 8L;
-            if (rejectStreak >= 5) {
-                rejectStreak = 0;
-                bacheCount++;
-                nextDownIdeal = SystemClock.uptimeMillis() + backoff;
-            }
-            clickHandler.postDelayed(this::dispatchPending, backoff);
-            publishStats();
+            injectionLagMs = Math.min(80L, injectionLagMs + 8L);
+            clickHandler.postDelayed(this::dispatchPending, rejectStreak >= 6 ? 12L : 3L);
+            if (rejectStreak >= 6) rejectStreak = 0;
             return;
         }
 
+        batchToken = token;
         rejectStreak = 0;
         nextOrdinal = batch.startOrdinal + batch.count;
         totalInjected += batch.count;
-        nextDownIdeal = d0 + batch.periodMs;
         activeGap = batch.lastGapMs;
-        pending = buildFrom(nextOrdinal, nextDownIdeal);
-        final int handoffToken = token;
-        // El lote siguiente sale en el ms justo, sin esperar el callback.
-        // Un callback tarde abría un hueco de más de 0,1 s entre toques.
-        clickHandler.postAtTime(() -> handoff(handoffToken, epochSnap), nextDownIdeal);
-        clickHandler.postDelayed(() -> onWatchdog(token, epochSnap), batch.periodMs + 80L);
+        // El próximo toque sigue la misma grilla. El atraso de Android se
+        // repite igual en cada tanda, así que no abre un hueco.
+        nextDownIdeal = dispatchedAt + batch.nextDownRel;
+
+        // Respaldo por si el aviso de "dedo arriba" no llega. Va holgado a
+        // propósito: si sale mientras el dedo sigue abajo, Android borra
+        // los toques que faltan y eso es el hueco.
+        long backupAt = dispatchedAt + batch.fingerUpRel + injectionLagMs + 30L;
+        clickHandler.postAtTime(() -> handoff(token, epochSnap), backupAt);
+        clickHandler.postAtTime(() -> onWatchdog(token, epochSnap), dispatchedAt + batch.fingerUpRel + 180L);
         publishStats();
     }
 
+    private void learnLag(long dispatchedAt, long fingerUpRel) {
+        long observed = SystemClock.uptimeMillis() - dispatchedAt - fingerUpRel;
+        if (observed < 0 || observed > 140) return;
+        if (observed > injectionLagMs) injectionLagMs = observed;
+        else injectionLagMs = (injectionLagMs * 3 + observed) / 4;
+        if (injectionLagMs < 8L) injectionLagMs = 8L;
+        if (injectionLagMs > 80L) injectionLagMs = 80L;
+    }
+
     private void handoff(int token, int epochSnap) {
-        if (epochSnap != epoch || token != batchToken || !running) return;
+        if (epochSnap != epoch || token != batchToken || !running || !batchInFlight) return;
         batchInFlight = false;
-        batchToken++;
         dispatchPending();
     }
 
-    private void onBatchFinished(int token, int epochSnap, int count, boolean completed) {
+    private void onBatchFinished(int token, int epochSnap) {
         if (epochSnap != epoch || token != batchToken) return;
-        if (completed) return;
+        // Esta tanda se cortó (un dedo en la pantalla, o el respaldo salió pronto).
+        // Seguir ya, parejo, sin la pausa de 27 ms que agrandaba el hueco.
         batchInFlight = false;
         batchToken++;
         cancelledCount++;
         bacheCount++;
-        pending = null;
-        nextDownIdeal = SystemClock.uptimeMillis() + 27L;
-        clickHandler.postDelayed(this::dispatchPending, 27L);
-        publishStats();
+        injectionLagMs = Math.min(80L, injectionLagMs + 12L);
+        nextDownIdeal = SystemClock.uptimeMillis();
+        clickHandler.post(this::dispatchPending);
     }
 
     private void onWatchdog(int token, int epochSnap) {
@@ -594,7 +607,6 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         batchToken++;
         bacheCount++;
         cancelledCount++;
-        pending = null;
         nextDownIdeal = SystemClock.uptimeMillis();
         dispatchPending();
     }
@@ -619,19 +631,20 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         refreshMiniBar();
     }
 
-    private BuiltBatch buildFrom(int startOrdinal, long startAbs) {
+    private BuiltBatch buildFrom(int startOrdinal, long skew, long firstIdeal) {
         int maxStrokes = Math.max(1, GestureDescription.getMaxStrokeCount());
         GestureDescription.Builder builder = new GestureDescription.Builder();
-        long rel = 0L;
-        long abs = startAbs;
+        long rel = skew;
+        long ideal = firstIdeal;
         int count = 0;
         int lastGap = activeGap;
+        int lastTap = 12;
         for (int i = 0; i < maxStrokes; i++) {
-            if (stopAtUptime > 0 && abs >= stopAtUptime) break;
-            int gap = gapFor(abs, startOrdinal + i);
+            if (stopAtUptime > 0 && ideal >= stopAtUptime) break;
+            int gap = gapFor(ideal, startOrdinal + i);
             int tap = tapDurationMs(gap);
             if (gap < tap + releaseFloorMs(gap)) gap = tap + releaseFloorMs(gap);
-            if (rel > 0 && rel + tap >= 60_000L) break;
+            if (rel > 0 && rel + tap >= 55_000L) break;
             Path path = new Path();
             // Ida y vuelta al mismo pixel. Un path quieto Samsung a veces lo tira.
             // Terminar 1 px a la derecha hace que el UP caiga fuera de un ícono
@@ -646,17 +659,19 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             }
             count++;
             lastGap = gap;
+            lastTap = tap;
             rel += gap;
-            abs += gap;
+            ideal += gap;
         }
-        if (count <= 0) return new BuiltBatch(null, startOrdinal, 0, 0L, lastGap);
+        if (count <= 0) return new BuiltBatch(null, startOrdinal, 0, 0L, 0L, lastGap);
         GestureDescription gesture;
         try {
             gesture = builder.build();
         } catch (RuntimeException ex) {
-            return new BuiltBatch(null, startOrdinal, 0, 0L, lastGap);
+            return new BuiltBatch(null, startOrdinal, 0, 0L, 0L, lastGap);
         }
-        return new BuiltBatch(gesture, startOrdinal, count, rel, lastGap);
+        long fingerUpRel = rel - lastGap + lastTap;
+        return new BuiltBatch(gesture, startOrdinal, count, rel, fingerUpRel, lastGap);
     }
 
     private int gapFor(long absTime, int ordinal) {
@@ -733,7 +748,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private void refreshIntervalText() {
         if (intervalText == null) return;
         if (smartMode && intervalMs == 40) {
-            intervalText.setText("40 ms · piso 39 · el toque entra en 0,1 s");
+            intervalText.setText("39 ms parejos · sin pausas entre toques");
             return;
         }
         int gap = smartMode ? Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS)) : intervalMs;
@@ -945,14 +960,16 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         final GestureDescription gesture;
         final int startOrdinal;
         final int count;
-        final long periodMs;
+        final long nextDownRel;
+        final long fingerUpRel;
         final int lastGapMs;
 
-        BuiltBatch(GestureDescription gesture, int startOrdinal, int count, long periodMs, int lastGapMs) {
+        BuiltBatch(GestureDescription gesture, int startOrdinal, int count, long nextDownRel, long fingerUpRel, int lastGapMs) {
             this.gesture = gesture;
             this.startOrdinal = startOrdinal;
             this.count = count;
-            this.periodMs = periodMs;
+            this.nextDownRel = nextDownRel;
+            this.fingerUpRel = fingerUpRel;
             this.lastGapMs = lastGapMs;
         }
     }

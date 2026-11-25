@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
         root.setPadding(dp(20), dp(20), dp(20), dp(20));
         root.setBackgroundColor(Color.rgb(16, 17, 20));
 
-        TextView title = text("Gabriel AutoClicker v1.14", 28, Color.WHITE);
+        TextView title = text("Gabriel AutoClicker v1.15", 28, Color.WHITE);
         title.setTypeface(null, 1);
         root.addView(title);
 
@@ -142,7 +142,7 @@ public class MainActivity extends Activity {
         });
         addWithTopMargin(root, hide, 10);
 
-        TextView notes = text("v1.14: saqué la T. En el video el ▶ no clickeaba la mirilla y el cofre se lo llevaron en 0,257 s.\n\nPoné el ⊕ en el lado izquierdo de la lupa verde, no en el helicóptero. Cerrá el cartel. Cuando el reloj del mapa diga 1, tocá ▶. Tiene que pasar a ■ y la barra a VA 39. Ahí el siguiente toque entra en 0,1 s.", 14, Color.rgb(175,175,185));
+        TextView notes = text("v1.15: los toques ya no se pausan. Antes, cada tanto se saltaba uno y en ese hueco te quedabas fuera. Ahora van seguidos, lo más juntos que el juego los cuenta por separado.\n\nPoné el ⊕ en el lado izquierdo de la lupa verde, no en el helicóptero. Cerrá el cartel. Cuando el reloj del mapa diga 1, tocá ▶. Tiene que pasar a ■ y la barra a VA 39.", 14, Color.rgb(175,175,185));
         notes.setPadding(0, dp(22), 0, 0);
         root.addView(notes);
 
