@@ -3,15 +3,19 @@ package com.gabriel.autoclicker;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.HardwareBuffer;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -23,12 +27,14 @@ import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
+import java.util.Arrays;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
 /**
- * v1.15 — los toques ya no se cortan entre tandas.
- * La tanda siguiente sale cuando la anterior soltó el dedo, no antes:
- * si sale antes, Android cancela los últimos toques y ahí está el hueco
- * que te deja fuera. El ritmo sigue en 39 ms, que es lo más junto que
- * Last Z cuenta cada toque por separado.
+ * v1.16 — ▶ apunta a la lupa verde del tesoro y dispara a 39 ms
+ * cuando el reloj grande del mapa llega a 0. No toca el helicóptero.
+ * Si no hay tesoro, ▶ sigue clickeando el ⊕ (monstruos y recolectores).
  */
 public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final String PREFS = "gabriel_autoclicker";
@@ -43,6 +49,14 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final long SMART_RUSH_WINDOW_MS = 10000L;
     /** Por debajo de esto Last Z apaga el highlight aunque Android inyecte todo. */
     private static final int LASTZ_STABLE_MS = 39;
+    private static final int TREASURE_BURST_MS = 1700;
+    /** 0, 1, 2, 3 del reloj grande. Medidos sobre el mapa, no sobre el cartel. */
+    private static final int[][] DIGIT = {
+            {13, 78, 100, 84, 19, 70, 95, 24, 79, 74, 95, 73, 0, 49, 97, 100, 72, 0, 44, 100, 96, 73, 0, 52, 99, 78, 90, 12, 74, 84, 21, 87, 98, 94, 30},
+            {0, 0, 28, 70, 65, 42, 72, 100, 100, 82, 79, 40, 39, 100, 96, 0, 0, 39, 100, 99, 0, 0, 40, 100, 100, 0, 0, 48, 100, 100, 29, 0, 46, 96, 94},
+            {20, 78, 100, 90, 35, 81, 85, 26, 64, 96, 16, 13, 0, 47, 99, 0, 0, 30, 96, 52, 0, 46, 99, 55, 0, 42, 100, 63, 12, 12, 95, 100, 100, 100, 100},
+            {30, 81, 82, 58, 13, 82, 60, 25, 91, 62, 0, 2, 31, 88, 47, 0, 13, 81, 95, 29, 4, 2, 0, 56, 95, 91, 49, 9, 67, 96, 46, 92, 94, 92, 33}
+    };
     private static volatile AutoClickAccessibilityServiceV18 instance;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -91,6 +105,28 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     /** Cuánto tarda Android en soltar el dedo después de lo que pedimos. */
     private long injectionLagMs = 28L;
 
+    private ExecutorService shotExec;
+    private boolean aiming;
+    private int aimGen;
+    private int aimProbes;
+    private boolean aimSawClock;
+    private boolean aimSawPopup;
+    private boolean aimLocked;
+    private float aimX;
+    private float aimY;
+    private int aimDigit = -1;
+    private int aimPrevDigit = -2;
+    private long aimDigitAt;
+    private long aimTickMs;
+    private boolean aimBackSent;
+    private int aimBackTries;
+    /** No disparar el adelanto justo después de cerrar el cartel. El 0 sí dispara. */
+    private long aimCalmUntil;
+    private String aimLabel = "";
+    private final Runnable aimScan = this::captureAim;
+    private final Runnable aimFire = this::onAimDue;
+    private final Runnable aimWatch = this::onAimStall;
+
     private long totalInjected;
     private int bacheCount;
     private long worstLateMs;
@@ -111,6 +147,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         durationSeconds = clampDuration(prefs.getInt(KEY_DURATION, 0));
         smartMode = prefs.getBoolean(KEY_SMART_MODE, true);
         ensureClickThread();
+        if (shotExec == null) shotExec = Executors.newSingleThreadExecutor();
         mainHandler.post(this::showControls);
     }
 
@@ -119,12 +156,19 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        aiming = false;
+        aimGen++;
+        mainHandler.removeCallbacks(aimScan);
         stopClicking("Detenido");
         removeAllOverlays();
         if (clickThread != null) {
             clickThread.quitSafely();
             clickThread = null;
             clickHandler = null;
+        }
+        if (shotExec != null) {
+            shotExec.shutdownNow();
+            shotExec = null;
         }
         instance = null;
         super.onDestroy();
@@ -181,10 +225,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         miniStart.setMinHeight(0);
         miniStart.setMinimumWidth(0);
         miniStart.setMinimumHeight(0);
-        miniStart.setOnClickListener(v -> {
-            if (running) stopClicking("Detenido");
-            else startClicking();
-        });
+        miniStart.setOnClickListener(v -> toggleRun());
         LinearLayout.LayoutParams startLp = new LinearLayout.LayoutParams(dp(36), dp(32));
         startLp.leftMargin = dp(4);
         miniRow.addView(miniStart, startLp);
@@ -209,7 +250,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = label("GA v1.15", 14, Color.WHITE);
+        TextView title = label("GA v1.16", 14, Color.WHITE);
         title.setTypeface(null, 1);
         header.addView(title);
         TextView drag = label("   ⇕ ARRASTRAR", 9, Color.rgb(178, 168, 205));
@@ -305,10 +346,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         targetButton.setOnClickListener(v -> toggleTarget());
         startStopButton = miniButton("INICIAR");
         startStopButton.setBackground(roundRect(Color.rgb(88, 53, 166), 13, Color.TRANSPARENT, 0));
-        startStopButton.setOnClickListener(v -> {
-            if (running) stopClicking("Detenido");
-            else startClicking();
-        });
+        startStopButton.setOnClickListener(v -> toggleRun());
 
         actions.addView(targetButton, new LinearLayout.LayoutParams(0, dp(38), 1f));
         addSpacer(actions, 7);
@@ -321,7 +359,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         collapseLp.topMargin = dp(5);
         panel.addView(collapse, collapseLp);
 
-        rateText = label("Poné el ⊕ en la lupa verde. Cuando el mapa diga 1, tocá ▶. Pasa a ■ y el toque entra en 0,1 s.", 9, Color.rgb(170, 170, 180));
+        rateText = label("▶ busca la lupa y dispara a 39 ms cuando el reloj llega a 0. No apuntes al helicóptero.", 9, Color.rgb(170, 170, 180));
         rateText.setPadding(0, dp(5), 0, 0);
         panel.addView(rateText);
 
@@ -412,6 +450,12 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         refreshDurationText();
     }
 
+    private void toggleRun() {
+        if (running) stopClicking("Detenido");
+        else if (aiming) cancelAim("Cancelado");
+        else beginAim();
+    }
+
     private void startClicking() {
         if (target == null || targetParams == null) {
             if (rateText != null) rateText.setText("Primero agregá el objetivo.");
@@ -458,6 +502,11 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
 
     private void stopClicking(final String message) {
         running = false;
+        aiming = false;
+        aimGen++;
+        mainHandler.removeCallbacks(aimScan);
+        mainHandler.removeCallbacks(aimFire);
+        mainHandler.removeCallbacks(aimWatch);
         epoch++;
         if (clickHandler != null) clickHandler.removeCallbacksAndMessages(null);
         if (Looper.myLooper() == Looper.getMainLooper()) showStopped(message);
@@ -732,6 +781,15 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
 
     private void refreshMiniBar() {
         if (miniBar == null) return;
+        if (aiming && !running) {
+            miniBar.setText(aimLabel == null || aimLabel.length() == 0 ? "BUSCA" : aimLabel);
+            miniBar.setTextColor(Color.rgb(255, 220, 120));
+            if (miniStart != null) {
+                miniStart.setText("■");
+                miniStart.setTextColor(Color.rgb(255, 220, 120));
+            }
+            return;
+        }
         String mode = smartMode ? (smartRushActive() ? "I⚡" : "I") : "R";
         int shown = intervalMs;
         if (smartMode && !(intervalMs == 40 && smartRushActive())) {
@@ -770,7 +828,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             int startX, startY;
             float downX, downY;
             @Override public boolean onTouch(View v, MotionEvent event) {
-                if (running || targetParams == null) return false;
+                if (running || aiming || targetParams == null) return false;
                 switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
                         startX = targetParams.x;
@@ -955,6 +1013,597 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private int clampDuration(int value) { return Math.max(0, Math.min(3600, value)); }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
 
+    private void beginAim() {
+        if (target == null || targetParams == null) {
+            if (rateText != null) rateText.setText("Primero agregá el objetivo.");
+            return;
+        }
+        if (Build.VERSION.SDK_INT < 30 || shotExec == null) {
+            startClicking();
+            return;
+        }
+        if (panel != null) panel.setVisibility(View.GONE);
+        aiming = true;
+        aimGen++;
+        aimProbes = 0;
+        aimSawClock = false;
+        aimSawPopup = false;
+        aimLocked = false;
+        aimDigit = -1;
+        aimPrevDigit = -2;
+        aimDigitAt = 0L;
+        aimTickMs = 0L;
+        aimBackSent = false;
+        aimBackTries = 0;
+        aimCalmUntil = 0L;
+        aimLabel = "BUSCA";
+        if (startStopButton != null) startStopButton.setText("DETENER");
+        refreshMiniBar();
+        setStatus("Busco la lupa. No toques el mapa.");
+        mainHandler.removeCallbacks(aimScan);
+        mainHandler.removeCallbacks(aimFire);
+        mainHandler.post(aimScan);
+    }
+
+    private void cancelAim(String message) {
+        if (!aiming) return;
+        aiming = false;
+        aimGen++;
+        aimLabel = "";
+        mainHandler.removeCallbacks(aimScan);
+        mainHandler.removeCallbacks(aimFire);
+        mainHandler.removeCallbacks(aimWatch);
+        restoreAimOverlays();
+        if (startStopButton != null) startStopButton.setText("INICIAR");
+        setStatus(message);
+        refreshMiniBar();
+    }
+
+    private void abandonAim() {
+        aiming = false;
+        aimGen++;
+        aimLabel = "";
+        mainHandler.removeCallbacks(aimScan);
+        mainHandler.removeCallbacks(aimFire);
+        mainHandler.removeCallbacks(aimWatch);
+        restoreAimOverlays();
+        refreshMiniBar();
+        startClicking();
+    }
+
+    private void captureAim() {
+        if (!aiming || running) return;
+        if (Build.VERSION.SDK_INT < 30 || shotExec == null) {
+            abandonAim();
+            return;
+        }
+        if (target != null) target.setVisibility(View.INVISIBLE);
+        if (miniRow != null) miniRow.setVisibility(View.INVISIBLE);
+        final int gen = aimGen;
+        mainHandler.removeCallbacks(aimWatch);
+        mainHandler.postDelayed(aimWatch, 1200);
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY, shotExec, new TakeScreenshotCallback() {
+                @Override
+                public void onSuccess(ScreenshotResult result) {
+                    Bitmap soft = null;
+                    HardwareBuffer buffer = result.getHardwareBuffer();
+                    try {
+                        if (buffer != null) {
+                            Bitmap hw = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+                            if (hw != null) {
+                                soft = hw.copy(Bitmap.Config.ARGB_8888, false);
+                                hw.recycle();
+                            }
+                        }
+                    } catch (RuntimeException ignored) {
+                        soft = null;
+                    } finally {
+                        try { if (buffer != null) buffer.close(); } catch (Exception ignored) {}
+                    }
+                    final Bitmap shot = soft;
+                    mainHandler.post(() -> deliverAim(gen, shot, 0));
+                }
+
+                @Override
+                public void onFailure(int errorCode) {
+                    mainHandler.post(() -> deliverAim(gen, null, errorCode));
+                }
+            });
+        } catch (RuntimeException ex) {
+            mainHandler.removeCallbacks(aimWatch);
+            restoreAimOverlays();
+            if (aiming) scheduleAim(400);
+        }
+    }
+
+    private void onAimStall() {
+        if (!aiming || running) return;
+        restoreAimOverlays();
+        aimLabel = "BUSCA";
+        refreshMiniBar();
+        scheduleAim(200);
+    }
+
+    private void deliverAim(int gen, Bitmap shot, int error) {
+        mainHandler.removeCallbacks(aimWatch);
+        if (gen != aimGen || !aiming || running) {
+            if (shot != null) shot.recycle();
+            return;
+        }
+        restoreAimOverlays();
+        if (shot == null) {
+            aimLabel = error == 2 ? "REACTIVÁ" : "BUSCA";
+            refreshMiniBar();
+            if (error == 2) setStatus("Reactivá Gabriel AutoClicker en Accesibilidad.");
+            scheduleAim(error == 2 ? 800 : 350);
+            return;
+        }
+        try {
+            onAimBitmap(shot);
+        } catch (RuntimeException ex) {
+            if (aiming && !running) scheduleAim(300);
+        } finally {
+            shot.recycle();
+        }
+    }
+
+    private void restoreAimOverlays() {
+        if (running) return;
+        if (target != null) target.setVisibility(View.VISIBLE);
+        if (miniRow != null) miniRow.setVisibility(View.VISIBLE);
+    }
+
+    private void scheduleAim(int delayMs) {
+        if (!aiming || running) return;
+        mainHandler.removeCallbacks(aimScan);
+        mainHandler.postDelayed(aimScan, delayMs);
+    }
+
+    private void onAimBitmap(Bitmap bmp) {
+        if (popupOpen(bmp)) {
+            mainHandler.removeCallbacks(aimFire);
+            aimSawPopup = true;
+            aimLabel = "CIERRO";
+            refreshMiniBar();
+            long now = SystemClock.uptimeMillis();
+            if (!aimBackSent) {
+                aimBackSent = true;
+                aimBackTries = 1;
+                aimCalmUntil = now + 700;
+                performGlobalAction(GLOBAL_ACTION_BACK);
+                setStatus("Cierro el cartel. No toques.");
+                scheduleAim(440);
+            } else if (aimBackTries < 3 && now >= aimCalmUntil) {
+                aimBackTries++;
+                aimCalmUntil = now + 800;
+                performGlobalAction(GLOBAL_ACTION_BACK);
+                scheduleAim(440);
+            } else if (aimBackTries >= 3 && now >= aimCalmUntil) {
+                setStatus("Cerrá el cartel del tesoro.");
+                scheduleAim(600);
+            } else {
+                scheduleAim(250);
+            }
+            return;
+        }
+        aimBackTries = 0;
+        aimBackSent = false;
+
+        ClockHit clock = readClock(bmp);
+        if (clock == null) {
+            if (aimSawClock && aimLocked && aimDigit == 0) {
+                fireAim();
+                return;
+            }
+            if (aimSawClock && aimLocked && aimDigit == 1) {
+                long wait = aimTickMs >= 450 ? aimTickMs - 40 : 900;
+                if (SystemClock.uptimeMillis() >= aimDigitAt + wait && SystemClock.uptimeMillis() >= aimCalmUntil) {
+                    fireAim();
+                    return;
+                }
+                scheduleAim(80);
+                return;
+            }
+            if (!aimSawClock) {
+                aimProbes++;
+                if (aimProbes >= 3 && !aimSawPopup) {
+                    abandonAim();
+                    return;
+                }
+            }
+            aimLabel = "BUSCA";
+            refreshMiniBar();
+            scheduleAim(aimSawClock ? 160 : 120);
+            return;
+        }
+
+        aimSawClock = true;
+        aimProbes = 0;
+        float sx = 1f;
+        float sy = 1f;
+        if (getResources() != null) {
+            float dw = getResources().getDisplayMetrics().widthPixels;
+            float dh = getResources().getDisplayMetrics().heightPixels;
+            if (bmp.getWidth() > 0 && bmp.getHeight() > 0) {
+                sx = dw / bmp.getWidth();
+                sy = dh / bmp.getHeight();
+            }
+        }
+        float geoX = clock.cx * sx;
+        float geoY = (clock.bottom + bmp.getHeight() * 0.039f) * sy;
+        int[] lupa = clock.terminal ? findLupa(bmp, clock.cx, clock.bottom) : null;
+        if (lupa != null) {
+            float lx = lupa[0] * sx;
+            float ly = lupa[1] * sy;
+            if (Math.hypot(lx - geoX, ly - geoY) <= 40f * Math.max(sx, sy)) {
+                geoX = lx;
+                geoY = ly;
+            }
+        }
+        aimLocked = true;
+        aimX = geoX;
+        aimY = geoY;
+        moveTargetTo(aimX, aimY);
+
+        int ones = clock.terminal ? clock.digit : -1;
+        long now = SystemClock.uptimeMillis();
+        if (ones >= 0 && ones != aimDigit) {
+            if (aimDigit >= 0 && ones == aimDigit - 1) {
+                long dt = now - aimDigitAt;
+                if (dt >= 400 && dt <= 1600) aimTickMs = dt;
+            }
+            aimPrevDigit = aimDigit;
+            aimDigit = ones;
+            aimDigitAt = now;
+        }
+
+        if (ones == 0 && aimLocked) {
+            mainHandler.removeCallbacks(aimFire);
+            fireAim();
+            return;
+        }
+        if (ones == 1 && aimLocked) {
+            aimLabel = "1";
+            refreshMiniBar();
+            setStatus("Reloj en 1.");
+            if (now < aimCalmUntil) {
+                scheduleAim(80);
+                return;
+            }
+            long wait = aimTickMs >= 450 ? aimTickMs - 40 : 900;
+            long due = aimDigitAt + wait;
+            mainHandler.removeCallbacks(aimFire);
+            if (now >= due) {
+                fireAim();
+            } else {
+                mainHandler.postDelayed(aimFire, due - now);
+                scheduleAim(80);
+            }
+            return;
+        }
+        mainHandler.removeCallbacks(aimFire);
+        if (ones == 2 || ones == 3) {
+            aimLabel = Integer.toString(ones);
+            refreshMiniBar();
+            scheduleAim(140);
+            return;
+        }
+        aimLabel = "LUPA";
+        refreshMiniBar();
+        scheduleAim(clock.terminal ? 180 : 420);
+    }
+
+    private void onAimDue() {
+        if (!aiming || running || !aimLocked) return;
+        if (aimDigit != 1 && aimDigit != 0) return;
+        if (SystemClock.uptimeMillis() < aimCalmUntil) return;
+        fireAim();
+    }
+
+    private void fireAim() {
+        if (!aiming || running || !aimLocked) return;
+        restoreAimOverlays();
+        aimLabel = "YA";
+        refreshMiniBar();
+        aiming = false;
+        aimGen++;
+        mainHandler.removeCallbacks(aimScan);
+        mainHandler.removeCallbacks(aimFire);
+        mainHandler.removeCallbacks(aimWatch);
+        startClickingAt(aimX, aimY, TREASURE_BURST_MS);
+    }
+
+    private void moveTargetTo(float x, float y) {
+        if (target == null || targetParams == null || wm == null) return;
+        targetParams.x = Math.round(x - targetParams.width / 2f);
+        targetParams.y = Math.round(y - targetParams.height / 2f);
+        clampToScreen(targetParams);
+        try { wm.updateViewLayout(target, targetParams); } catch (Exception ignored) {}
+    }
+
+    private void setStatus(String message) {
+        if (rateText != null) rateText.setText(message);
+    }
+
+    /** Cartel crema del tesoro. La franja 0.46–0.54 no agarra el helicóptero. */
+    private boolean popupOpen(Bitmap bmp) {
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int cream = 0;
+        int n = 0;
+        int y0 = (int) (h * 0.46f);
+        int y1 = (int) (h * 0.54f);
+        int x0 = (int) (w * 0.18f);
+        int x1 = (int) (w * 0.70f);
+        for (int y = y0; y < y1; y += 6) {
+            for (int x = x0; x < x1; x += 6) {
+                int p = bmp.getPixel(x, y);
+                int r = (p >> 16) & 255;
+                int g = (p >> 8) & 255;
+                int b = p & 255;
+                if (r > 210 && g > 205 && b > 190 && Math.abs(r - g) < 20 && (r - b) < 40) cream++;
+                n++;
+            }
+        }
+        return n > 0 && cream * 100 > n * 12;
+    }
+
+    private static boolean timerWhite(int p, int min, int minB) {
+        int r = (p >> 16) & 255;
+        int g = (p >> 8) & 255;
+        int b = p & 255;
+        return r >= min && g >= min && b >= minB;
+    }
+
+    private static boolean greenAt(int p) {
+        int r = (p >> 16) & 255;
+        int g = (p >> 8) & 255;
+        int b = p & 255;
+        return g >= 175 && (g - r) >= 55 && (g - b) >= 15 && r < 190;
+    }
+
+    /**
+     * Reloj grande blanco. Solo 00:00:0X es terminal: 00:07:21 también termina en 1
+     * y disparar ahí abre el cartel minutos antes.
+     */
+    private ClockHit readClock(Bitmap bmp) {
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int y0 = (int) (h * 0.15f);
+        int y1 = (int) (h * 0.46f);
+        int x0 = (int) (w * 0.20f);
+        int x1 = (int) (w * 0.66f);
+        if (y1 <= y0 + 40 || x1 <= x0 + 40) return null;
+        int bw = x1 - x0;
+        int bh = y1 - y0;
+        int[] pix = new int[bw * bh];
+        bmp.getPixels(pix, 0, bw, x0, y0, bw, bh);
+        float scale = w / 1080f;
+        int minH = Math.round(34 * scale);
+        int maxH = Math.round(78 * scale);
+        int[] rows = new int[bh];
+        for (int y = 0; y < bh; y++) {
+            int c = 0;
+            int row = y * bw;
+            for (int x = 0; x < bw; x += 2) {
+                if (timerWhite(pix[row + x], 198, 180)) c++;
+            }
+            rows[y] = c;
+        }
+        ClockHit best = null;
+        int s = -1;
+        for (int i = 0; i < bh; i++) {
+            if (rows[i] > 8) {
+                if (s < 0) s = i;
+            } else if (s >= 0) {
+                if (i - s >= minH && i - s <= maxH) {
+                    ClockHit hit = clockInBand(pix, bw, s, i, scale);
+                    best = preferClock(best, hit);
+                }
+                s = -1;
+            }
+        }
+        if (s >= 0 && bh - s >= minH && bh - s <= maxH) {
+            best = preferClock(best, clockInBand(pix, bw, s, bh, scale));
+        }
+        if (best != null) {
+            best.cx += x0;
+            best.bottom += y0;
+        }
+        return best;
+    }
+
+    private static ClockHit preferClock(ClockHit best, ClockHit hit) {
+        if (hit == null) return best;
+        if (best == null) return hit;
+        if (hit.terminal != best.terminal) return hit.terminal ? hit : best;
+        if (hit.med != best.med) return hit.med > best.med ? hit : best;
+        return hit.score < best.score ? hit : best;
+    }
+
+    private ClockHit clockInBand(int[] pix, int bw, int by0, int by1, float scale) {
+        int bh = by1 - by0;
+        int ink = Math.max(3, bh / 10);
+        int minW = Math.max(3, Math.round(4 * scale));
+        int[] raw0 = new int[32];
+        int[] raw1 = new int[32];
+        int rn = 0;
+        int run = -1;
+        for (int x = 0; x < bw; x++) {
+            int c = 0;
+            for (int y = by0; y < by1; y++) {
+                if (timerWhite(pix[y * bw + x], 198, 180)) c++;
+            }
+            boolean on = c >= ink;
+            if (on && run < 0) run = x;
+            if (!on && run >= 0) {
+                if (rn < 32 && x - run >= minW) {
+                    raw0[rn] = run;
+                    raw1[rn] = x;
+                    rn++;
+                }
+                run = -1;
+            }
+        }
+        if (run >= 0 && rn < 32 && bw - run >= minW) {
+            raw0[rn] = run;
+            raw1[rn] = bw;
+            rn++;
+        }
+        int gapMerge = Math.round(10 * scale);
+        int narrow = Math.round(22 * scale);
+        int[] g0 = new int[24];
+        int[] g1 = new int[24];
+        int gc = 0;
+        for (int i = 0; i < rn && gc < 24; i++) {
+            int a = raw0[i];
+            int b = raw1[i];
+            if (gc > 0) {
+                int gap = a - g1[gc - 1];
+                int w1 = g1[gc - 1] - g0[gc - 1];
+                int w2 = b - a;
+                if (gap <= gapMerge && w1 < narrow && w2 < narrow) {
+                    g1[gc - 1] = b;
+                    continue;
+                }
+            }
+            g0[gc] = a;
+            g1[gc] = b;
+            gc++;
+        }
+        int gapMax = Math.round(22 * scale);
+        int medMin = Math.round(18 * scale);
+        ClockHit best = null;
+        for (int i = 0; i + 7 < gc; i++) {
+            boolean ok = true;
+            for (int k = 0; k < 7; k++) {
+                int gap = g0[i + k + 1] - g1[i + k];
+                if (gap < 1 || gap > gapMax) { ok = false; break; }
+            }
+            if (!ok) continue;
+            int[] widths = new int[8];
+            for (int k = 0; k < 8; k++) widths[k] = g1[i + k] - g0[i + k];
+            int[] sorted = widths.clone();
+            Arrays.sort(sorted);
+            int med = sorted[4];
+            if (med < medMin) continue;
+            if (widths[2] >= med * 0.7f || widths[5] >= med * 0.7f) continue;
+            int[] f0 = glyphFeat(pix, bw, g0[i], g1[i], by0, by1);
+            if (digitDistance(f0, 0) > 22) continue;
+            boolean terminal = true;
+            int[] idx = {1, 3, 4, 6};
+            for (int k : idx) {
+                int[] fk = glyphFeat(pix, bw, g0[i + k], g1[i + k], by0, by1);
+                if (digitDistance(fk, 0) > 22) { terminal = false; break; }
+            }
+            int[] last = glyphFeat(pix, bw, g0[i + 7], g1[i + 7], by0, by1);
+            int bestD = -1;
+            int bestS = 999;
+            int second = 999;
+            for (int d = 0; d < 4; d++) {
+                int dist = digitDistance(last, d);
+                if (dist < bestS) {
+                    second = bestS;
+                    bestS = dist;
+                    bestD = d;
+                } else if (dist < second) {
+                    second = dist;
+                }
+            }
+            int digit = -1;
+            if (bestD >= 0 && bestS <= 18 && second - bestS >= 10) digit = bestD;
+            ClockHit hit = new ClockHit();
+            hit.cx = (g0[i] + g1[i + 7]) / 2;
+            hit.bottom = by1;
+            hit.digit = digit;
+            hit.terminal = terminal;
+            hit.med = med;
+            hit.score = digit >= 0 ? bestS : 100;
+            best = preferClock(best, hit);
+        }
+        return best;
+    }
+
+    private int[] glyphFeat(int[] pix, int bw, int x0, int x1, int y0, int y1) {
+        int gw = Math.max(1, x1 - x0);
+        int gh = Math.max(1, y1 - y0);
+        int bh = pix.length / bw;
+        int[] feat = new int[35];
+        int i = 0;
+        for (int gy = 0; gy < 7; gy++) {
+            for (int gx = 0; gx < 5; gx++) {
+                int sx0 = x0 + gx * gw / 5;
+                int sx1 = Math.max(x0 + (gx + 1) * gw / 5, sx0 + 1);
+                int sy0 = y0 + gy * gh / 7;
+                int sy1 = Math.max(y0 + (gy + 1) * gh / 7, sy0 + 1);
+                int c = 0;
+                int n = 0;
+                for (int y = sy0; y < sy1 && y < bh; y++) {
+                    int row = y * bw;
+                    for (int x = sx0; x < sx1 && x < bw; x++) {
+                        n++;
+                        if (timerWhite(pix[row + x], 186, 171)) c++;
+                    }
+                }
+                feat[i++] = n == 0 ? 0 : c * 100 / n;
+            }
+        }
+        return feat;
+    }
+
+    private int digitDistance(int[] feat, int digit) {
+        int s = 0;
+        int[] t = DIGIT[digit];
+        for (int i = 0; i < 35; i++) s += Math.abs(feat[i] - t[i]);
+        return s / 35;
+    }
+
+    /** Anillo verde bajo el reloj. Solo se acepta si cae junto al punto del reloj. */
+    private int[] findLupa(Bitmap bmp, int cx, int bottom) {
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        float scale = w / 1080f;
+        int[] radii = {Math.round(60 * scale), Math.round(68 * scale), Math.round(76 * scale)};
+        int y0 = bottom + Math.round(24 * scale);
+        int y1 = Math.min(h - 2, bottom + Math.round(190 * scale));
+        int x0 = Math.max(2, cx - Math.round(120 * scale));
+        int x1 = Math.min(w - 2, cx + Math.round(120 * scale));
+        int step = Math.max(2, Math.round(4 * scale));
+        int bestHits = 7;
+        int bestX = -1;
+        int bestY = -1;
+        for (int rad : radii) {
+            if (rad < 10) continue;
+            for (int cy = Math.max(y0, rad); cy < y1; cy += step) {
+                for (int cx2 = Math.max(x0, rad); cx2 < x1; cx2 += step) {
+                    int hits = 0;
+                    for (int k = 0; k < 16; k++) {
+                        double a = k * (Math.PI / 8.0);
+                        int sx = cx2 + (int) Math.round(rad * Math.cos(a));
+                        int sy = cy + (int) Math.round(rad * Math.sin(a));
+                        if (sx >= 0 && sy >= 0 && sx < w && sy < h && greenAt(bmp.getPixel(sx, sy))) hits++;
+                    }
+                    if (hits > bestHits) {
+                        bestHits = hits;
+                        bestX = cx2;
+                        bestY = cy;
+                    }
+                }
+            }
+        }
+        if (bestX < 0) return null;
+        return new int[]{bestX, bestY, bestHits};
+    }
+
+    private static final class ClockHit {
+        int cx;
+        int bottom;
+        int digit;
+        int med;
+        int score;
+        boolean terminal;
+    }
 
     private static final class BuiltBatch {
         final GestureDescription gesture;
