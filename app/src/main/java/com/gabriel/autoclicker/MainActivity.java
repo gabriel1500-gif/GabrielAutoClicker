@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
         root.setPadding(dp(20), dp(20), dp(20), dp(20));
         root.setBackgroundColor(Color.rgb(16, 17, 20));
 
-        TextView title = text("Gabriel AutoClicker v1.16", 28, Color.WHITE);
+        TextView title = text("Gabriel AutoClicker v1.17", 28, Color.WHITE);
         title.setTypeface(null, 1);
         root.addView(title);
 
@@ -142,7 +142,7 @@ public class MainActivity extends Activity {
         });
         addWithTopMargin(root, hide, 10);
 
-        TextView notes = text("v1.16: tocá ▶ y listo. Busca la lupa verde solo, cierra el cartel si está abierto y dispara a 39 ms cuando el reloj del mapa llega a 0. No apunta al helicóptero. Si no hay tesoro, ▶ clickea donde esté el ⊕.", 14, Color.rgb(175,175,185));
+        TextView notes = text("v1.17: ▶ pulsa donde pusiste el ⊕, al instante. Lo más seguido que el juego cuenta cada toque por separado. No busca nada y no mueve la mirilla.", 14, Color.rgb(175,175,185));
         notes.setPadding(0, dp(22), 0, 0);
         root.addView(notes);
 

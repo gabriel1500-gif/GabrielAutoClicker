@@ -32,9 +32,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * v1.16 — ▶ apunta a la lupa verde del tesoro y dispara a 39 ms
- * cuando el reloj grande del mapa llega a 0. No toca el helicóptero.
- * Si no hay tesoro, ▶ sigue clickeando el ⊕ (monstruos y recolectores).
+ * v1.17 — ▶ pulsa donde está el ⊕, al instante, a 39 ms.
+ * No busca, no mueve la mirilla, no abre nada.
  */
 public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final String PREFS = "gabriel_autoclicker";
@@ -250,7 +249,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = label("GA v1.16", 14, Color.WHITE);
+        TextView title = label("GA v1.17", 14, Color.WHITE);
         title.setTypeface(null, 1);
         header.addView(title);
         TextView drag = label("   ⇕ ARRASTRAR", 9, Color.rgb(178, 168, 205));
@@ -359,7 +358,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         collapseLp.topMargin = dp(5);
         panel.addView(collapse, collapseLp);
 
-        rateText = label("▶ busca la lupa y dispara a 39 ms cuando el reloj llega a 0. No apuntes al helicóptero.", 9, Color.rgb(170, 170, 180));
+        rateText = label("▶ pulsa donde está el ⊕, a 39 ms. No lo mueve.", 9, Color.rgb(170, 170, 180));
         rateText.setPadding(0, dp(5), 0, 0);
         panel.addView(rateText);
 
@@ -453,7 +452,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private void toggleRun() {
         if (running) stopClicking("Detenido");
         else if (aiming) cancelAim("Cancelado");
-        else beginAim();
+        else startClicking();
     }
 
     private void startClicking() {
