@@ -32,8 +32,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * v1.17 — ▶ pulsa donde está el ⊕, al instante, a 39 ms.
- * No busca, no mueve la mirilla, no abre nada.
+ * v1.18 — ▶ cierra el cartel, pone el ⊕ en la lupa y dispara al cero.
+ * El reclamo cae alrededor de 0,10–0,15 s. Los toques siguen a 39 ms.
  */
 public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final String PREFS = "gabriel_autoclicker";
@@ -48,7 +48,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final long SMART_RUSH_WINDOW_MS = 10000L;
     /** Por debajo de esto Last Z apaga el highlight aunque Android inyecte todo. */
     private static final int LASTZ_STABLE_MS = 39;
-    private static final int TREASURE_BURST_MS = 1700;
+    private static final int TREASURE_BURST_MS = 800;
     /** 0, 1, 2, 3 del reloj grande. Medidos sobre el mapa, no sobre el cartel. */
     private static final int[][] DIGIT = {
             {13, 78, 100, 84, 19, 70, 95, 24, 79, 74, 95, 73, 0, 49, 97, 100, 72, 0, 44, 100, 96, 73, 0, 52, 99, 78, 90, 12, 74, 84, 21, 87, 98, 94, 30},
@@ -125,6 +125,13 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private final Runnable aimScan = this::captureAim;
     private final Runnable aimFire = this::onAimDue;
     private final Runnable aimWatch = this::onAimStall;
+    private float aimOriginX = -1f;
+    private float aimOriginY = -1f;
+    /** Edad de la captura, para soltar el toque ~0,12 s después del cero real. */
+    private long aimLagMs;
+    private long shotRequestedAt;
+    private long aimLastFrameAt;
+    private long aimFlipSpan;
 
     private long totalInjected;
     private int bacheCount;
@@ -249,7 +256,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = label("GA v1.17", 14, Color.WHITE);
+        TextView title = label("GA v1.18", 14, Color.WHITE);
         title.setTypeface(null, 1);
         header.addView(title);
         TextView drag = label("   ⇕ ARRASTRAR", 9, Color.rgb(178, 168, 205));
@@ -358,7 +365,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         collapseLp.topMargin = dp(5);
         panel.addView(collapse, collapseLp);
 
-        rateText = label("▶ pulsa donde está el ⊕, a 39 ms. No lo mueve.", 9, Color.rgb(170, 170, 180));
+        rateText = label("▶ espera el cero y pulsa la lupa. Los toques siguen a 39 ms.", 9, Color.rgb(170, 170, 180));
         rateText.setPadding(0, dp(5), 0, 0);
         panel.addView(rateText);
 
@@ -452,7 +459,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private void toggleRun() {
         if (running) stopClicking("Detenido");
         else if (aiming) cancelAim("Cancelado");
-        else startClicking();
+        else beginAim();
     }
 
     private void startClicking() {
@@ -781,7 +788,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private void refreshMiniBar() {
         if (miniBar == null) return;
         if (aiming && !running) {
-            miniBar.setText(aimLabel == null || aimLabel.length() == 0 ? "BUSCA" : aimLabel);
+            miniBar.setText(aimLabel == null || aimLabel.length() == 0 ? "..." : aimLabel);
             miniBar.setTextColor(Color.rgb(255, 220, 120));
             if (miniStart != null) {
                 miniStart.setText("■");
@@ -1035,12 +1042,17 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         aimBackSent = false;
         aimBackTries = 0;
         aimCalmUntil = 0L;
-        aimLabel = "BUSCA";
+        aimLagMs = 0L;
+        aimLastFrameAt = 0L;
+        aimFlipSpan = 0L;
+        aimOriginX = targetParams.x + targetParams.width / 2f;
+        aimOriginY = targetParams.y + targetParams.height / 2f;
+        aimLabel = "...";
         if (startStopButton != null) startStopButton.setText("DETENER");
         refreshMiniBar();
-        setStatus("Busco la lupa. No toques el mapa.");
         mainHandler.removeCallbacks(aimScan);
         mainHandler.removeCallbacks(aimFire);
+        mainHandler.removeCallbacks(aimWatch);
         mainHandler.post(aimScan);
     }
 
@@ -1066,6 +1078,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         mainHandler.removeCallbacks(aimFire);
         mainHandler.removeCallbacks(aimWatch);
         restoreAimOverlays();
+        if (aimOriginX >= 0f) moveTargetTo(aimOriginX, aimOriginY);
         refreshMiniBar();
         startClicking();
     }
@@ -1080,7 +1093,14 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         if (miniRow != null) miniRow.setVisibility(View.INVISIBLE);
         final int gen = aimGen;
         mainHandler.removeCallbacks(aimWatch);
-        mainHandler.postDelayed(aimWatch, 1200);
+        mainHandler.postDelayed(aimWatch, 1500);
+        // La barra tapa el 00: si la captura sale en el mismo frame.
+        mainHandler.postDelayed(() -> shootAim(gen), 70);
+    }
+
+    private void shootAim(int gen) {
+        if (gen != aimGen || !aiming || running) return;
+        shotRequestedAt = SystemClock.uptimeMillis();
         try {
             takeScreenshot(Display.DEFAULT_DISPLAY, shotExec, new TakeScreenshotCallback() {
                 @Override
@@ -1119,7 +1139,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private void onAimStall() {
         if (!aiming || running) return;
         restoreAimOverlays();
-        aimLabel = "BUSCA";
+        aimLabel = "...";
         refreshMiniBar();
         scheduleAim(200);
     }
@@ -1132,11 +1152,26 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         }
         restoreAimOverlays();
         if (shot == null) {
-            aimLabel = error == 2 ? "REACTIVÁ" : "BUSCA";
+            if (error == 2) {
+                aimLabel = "REACTIVÁ";
+                refreshMiniBar();
+                setStatus("Reactivá Gabriel AutoClicker en Accesibilidad.");
+                scheduleAim(800);
+                return;
+            }
+            aimProbes++;
+            if (aimProbes >= 3 && !aimSawPopup && !aimSawClock) {
+                abandonAim();
+                return;
+            }
+            aimLabel = "...";
             refreshMiniBar();
-            if (error == 2) setStatus("Reactivá Gabriel AutoClicker en Accesibilidad.");
-            scheduleAim(error == 2 ? 800 : 350);
+            scheduleAim(220);
             return;
+        }
+        long lag = SystemClock.uptimeMillis() - shotRequestedAt;
+        if (lag >= 25 && lag <= 320) {
+            aimLagMs = aimLagMs == 0 ? lag : (aimLagMs * 3 + lag) / 4;
         }
         try {
             onAimBitmap(shot);
@@ -1163,7 +1198,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         if (popupOpen(bmp)) {
             mainHandler.removeCallbacks(aimFire);
             aimSawPopup = true;
-            aimLabel = "CIERRO";
+            aimLabel = "...";
             refreshMiniBar();
             long now = SystemClock.uptimeMillis();
             if (!aimBackSent) {
@@ -1195,25 +1230,26 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
                 fireAim();
                 return;
             }
-            if (aimSawClock && aimLocked && aimDigit == 1) {
-                long wait = aimTickMs >= 450 ? aimTickMs - 40 : 900;
-                if (SystemClock.uptimeMillis() >= aimDigitAt + wait && SystemClock.uptimeMillis() >= aimCalmUntil) {
+            if (aimSawClock && aimLocked && aimDigit == 1 && aimTickMs >= 780) {
+                long due = aimDigitAt + (aimTickMs - claimLeadMs());
+                if (SystemClock.uptimeMillis() >= due && SystemClock.uptimeMillis() >= aimCalmUntil) {
                     fireAim();
                     return;
                 }
-                scheduleAim(80);
+                scheduleAim(40);
                 return;
             }
             if (!aimSawClock) {
                 aimProbes++;
-                if (aimProbes >= 3 && !aimSawPopup) {
+                int limit = aimSawPopup ? 8 : 2;
+                if (aimProbes >= limit) {
                     abandonAim();
                     return;
                 }
             }
-            aimLabel = "BUSCA";
+            aimLabel = "...";
             refreshMiniBar();
-            scheduleAim(aimSawClock ? 160 : 120);
+            scheduleAim(aimSawClock ? 80 : 100);
             return;
         }
 
@@ -1240,17 +1276,29 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
                 geoY = ly;
             }
         }
+        boolean firstLock = !aimLocked;
         aimLocked = true;
-        aimX = geoX;
-        aimY = geoY;
-        moveTargetTo(aimX, aimY);
+        float dx = geoX - aimX;
+        float dy = geoY - aimY;
+        if (firstLock || dx * dx + dy * dy > 18f * 18f) {
+            aimX = geoX;
+            aimY = geoY;
+            moveTargetTo(aimX, aimY);
+        }
 
         int ones = clock.terminal ? clock.digit : -1;
         long now = SystemClock.uptimeMillis();
+        long prevFrame = aimLastFrameAt;
+        aimLastFrameAt = now;
         if (ones >= 0 && ones != aimDigit) {
             if (aimDigit >= 0 && ones == aimDigit - 1) {
                 long dt = now - aimDigitAt;
-                if (dt >= 400 && dt <= 1600) aimTickMs = dt;
+                // Solo un segundo real. Un intervalo corto dispararía antes del cero.
+                if (dt >= 880 && dt <= 1200) aimTickMs = 1000;
+                if (ones == 1) {
+                    long span = prevFrame > 0 ? now - prevFrame : 0;
+                    aimFlipSpan = (span >= 40 && span <= 350) ? span : 0;
+                }
             }
             aimPrevDigit = aimDigit;
             aimDigit = ones;
@@ -1265,32 +1313,54 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         if (ones == 1 && aimLocked) {
             aimLabel = "1";
             refreshMiniBar();
-            setStatus("Reloj en 1.");
-            if (now < aimCalmUntil) {
-                scheduleAim(80);
+            if (now < aimCalmUntil || aimTickMs < 780) {
+                scheduleAim(40);
                 return;
             }
-            long wait = aimTickMs >= 450 ? aimTickMs - 40 : 900;
-            long due = aimDigitAt + wait;
+            long due = aimDigitAt + (aimTickMs - claimLeadMs());
             mainHandler.removeCallbacks(aimFire);
-            if (now >= due) {
-                fireAim();
-            } else {
+            if (now >= due) fireAim();
+            else {
                 mainHandler.postDelayed(aimFire, due - now);
-                scheduleAim(80);
+                scheduleAim(40);
             }
+            return;
+        }
+        if ((ones < 0 && aimDigit == 1 && aimTickMs >= 780) || ones == 2 || ones == 3) {
+            if (ones == 2 || ones == 3) {
+                mainHandler.removeCallbacks(aimFire);
+                aimLabel = Integer.toString(ones);
+            } else {
+                aimLabel = "1";
+                if (now >= aimCalmUntil) {
+                    long due = aimDigitAt + (aimTickMs - claimLeadMs());
+                    mainHandler.removeCallbacks(aimFire);
+                    if (now >= due) {
+                        fireAim();
+                        return;
+                    }
+                    mainHandler.postDelayed(aimFire, due - now);
+                }
+            }
+            refreshMiniBar();
+            scheduleAim(40);
             return;
         }
         mainHandler.removeCallbacks(aimFire);
-        if (ones == 2 || ones == 3) {
-            aimLabel = Integer.toString(ones);
-            refreshMiniBar();
-            scheduleAim(140);
-            return;
-        }
-        aimLabel = "LUPA";
+        aimLabel = clock.terminal ? "ESPERO" : "··";
         refreshMiniBar();
-        scheduleAim(clock.terminal ? 180 : 420);
+        scheduleAim(clock.terminal ? 70 : 380);
+    }
+
+    /** Adelanto para que el toque caiga cerca de 0,13 s, dentro de 0,10–0,15 s. */
+    private int claimLeadMs() {
+        long lag = aimLagMs;
+        long half = (aimFlipSpan >= 40 && aimFlipSpan <= 350) ? aimFlipSpan / 2 : 0;
+        long lead = 0;
+        if (lag >= 25 && lag <= 320) lead = half + lag - 140;
+        if (lead < 0) lead = 0;
+        if (lead > 45) lead = 45;
+        return (int) lead;
     }
 
     private void onAimDue() {
