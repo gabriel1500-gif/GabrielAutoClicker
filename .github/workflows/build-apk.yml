@@ -37,12 +37,12 @@ jobs:
         run: gradle :app:assembleDebug --stacktrace
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk GabrielAutoClicker-v1.18-debug.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk GabrielAutoClicker-v1.19-debug.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GabrielAutoClicker-v1.18-APK
-          path: GabrielAutoClicker-v1.18-debug.apk
+          name: GabrielAutoClicker-v1.19-APK
+          path: GabrielAutoClicker-v1.19-debug.apk
           if-no-files-found: error
           retention-days: 30

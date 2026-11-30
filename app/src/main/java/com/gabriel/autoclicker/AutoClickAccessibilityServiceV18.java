@@ -32,8 +32,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * v1.18 — ▶ cierra el cartel, pone el ⊕ en la lupa y dispara al cero.
- * El reclamo cae alrededor de 0,10–0,15 s. Los toques siguen a 39 ms.
+ * v1.19 — ▶ cierra el cartel, pone el ⊕ en la lupa y suelta el toque
+ * entre 1,00 y 1,50 ms después del cero del reloj del mapa.
+ * Los toques siguen a 39 ms.
  */
 public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final String PREFS = "gabriel_autoclicker";
@@ -109,6 +110,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private int aimGen;
     private int aimProbes;
     private boolean aimSawClock;
+    private boolean aimSeenTerminal;
     private boolean aimSawPopup;
     private boolean aimLocked;
     private float aimX;
@@ -127,11 +129,16 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private final Runnable aimWatch = this::onAimStall;
     private float aimOriginX = -1f;
     private float aimOriginY = -1f;
-    /** Edad de la captura, para soltar el toque ~0,12 s después del cero real. */
     private long aimLagMs;
     private long shotRequestedAt;
     private long aimLastFrameAt;
-    private long aimFlipSpan;
+    /** elapsedRealtimeNanos del primer frame del dígito actual. */
+    private long aimDigitElapsedNanos;
+    private boolean aimArmed;
+    /** 0 = el primer toque sale ya. Si no, instante (elapsedRealtimeNanos) del dedo abajo. */
+    private long pendingFingerElapsedNanos;
+    /** 1000–1500 µs después del cero. Una vez por carrera. */
+    private int aimOffsetUs = 1000;
 
     private long totalInjected;
     private int bacheCount;
@@ -256,7 +263,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = label("GA v1.18", 14, Color.WHITE);
+        TextView title = label("GA v1.19", 14, Color.WHITE);
         title.setTypeface(null, 1);
         header.addView(title);
         TextView drag = label("   ⇕ ARRASTRAR", 9, Color.rgb(178, 168, 205));
@@ -365,7 +372,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         collapseLp.topMargin = dp(5);
         panel.addView(collapse, collapseLp);
 
-        rateText = label("▶ espera el cero y pulsa la lupa. Los toques siguen a 39 ms.", 9, Color.rgb(170, 170, 180));
+        rateText = label("▶ cierra el cartel, apunta la lupa y toca al cero. Los toques siguen a 39 ms.", 9, Color.rgb(170, 170, 180));
         rateText.setPadding(0, dp(5), 0, 0);
         panel.addView(rateText);
 
@@ -510,6 +517,8 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         running = false;
         aiming = false;
         aimGen++;
+        pendingFingerElapsedNanos = 0L;
+        aimArmed = false;
         mainHandler.removeCallbacks(aimScan);
         mainHandler.removeCallbacks(aimFire);
         mainHandler.removeCallbacks(aimWatch);
@@ -542,7 +551,15 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         if (!running || epochSnap != epoch) return;
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
         nextOrdinal = 0;
-        nextDownIdeal = SystemClock.uptimeMillis();
+        long now = SystemClock.uptimeMillis();
+        if (pendingFingerElapsedNanos > 0) {
+            long deltaMs = (pendingFingerElapsedNanos - SystemClock.elapsedRealtimeNanos()) / 1_000_000L;
+            long targetUptime = now + deltaMs;
+            nextDownIdeal = targetUptime - injectionLagMs;
+            if (nextDownIdeal < now) nextDownIdeal = now;
+        } else {
+            nextDownIdeal = now;
+        }
         batchToken++;
         batchInFlight = false;
         rejectStreak = 0;
@@ -563,7 +580,22 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             clickHandler.postAtTime(this::dispatchPending, nextDownIdeal - 30);
             return;
         }
-        if (skew < 0) {
+        if (pendingFingerElapsedNanos > 0 && nextOrdinal == 0) {
+            long skewMs = Math.max(0L, skew);
+            long lagNs = injectionLagMs * 1_000_000L;
+            long nowNs = SystemClock.elapsedRealtimeNanos();
+            long desiredDispatch = pendingFingerElapsedNanos - lagNs - skewMs * 1_000_000L;
+            long remain = desiredDispatch - nowNs;
+            if (remain > 20_000_000L) remain = 20_000_000L;
+            if (remain > 0) {
+                long deadline = nowNs + remain;
+                while (SystemClock.elapsedRealtimeNanos() < deadline) {
+                    // Menos de 20 ms. El grueso ya lo cubre el inicio del trazo.
+                }
+            }
+            pendingFingerElapsedNanos = 0L;
+            skew = skewMs;
+        } else if (skew < 0) {
             long late = -skew;
             if (late > worstLateMs) worstLateMs = late;
             if (late > 8) bacheCount++;
@@ -1033,6 +1065,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         aimGen++;
         aimProbes = 0;
         aimSawClock = false;
+        aimSeenTerminal = false;
         aimSawPopup = false;
         aimLocked = false;
         aimDigit = -1;
@@ -1044,7 +1077,10 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         aimCalmUntil = 0L;
         aimLagMs = 0L;
         aimLastFrameAt = 0L;
-        aimFlipSpan = 0L;
+        aimDigitElapsedNanos = 0L;
+        aimArmed = false;
+        pendingFingerElapsedNanos = 0L;
+        aimOffsetUs = 1000 + (int) (System.nanoTime() % 501L);
         aimOriginX = targetParams.x + targetParams.width / 2f;
         aimOriginY = targetParams.y + targetParams.height / 2f;
         aimLabel = "...";
@@ -1061,6 +1097,8 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         aiming = false;
         aimGen++;
         aimLabel = "";
+        aimArmed = false;
+        pendingFingerElapsedNanos = 0L;
         mainHandler.removeCallbacks(aimScan);
         mainHandler.removeCallbacks(aimFire);
         mainHandler.removeCallbacks(aimWatch);
@@ -1074,11 +1112,12 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         aiming = false;
         aimGen++;
         aimLabel = "";
+        aimArmed = false;
+        pendingFingerElapsedNanos = 0L;
         mainHandler.removeCallbacks(aimScan);
         mainHandler.removeCallbacks(aimFire);
         mainHandler.removeCallbacks(aimWatch);
         restoreAimOverlays();
-        if (aimOriginX >= 0f) moveTargetTo(aimOriginX, aimOriginY);
         refreshMiniBar();
         startClicking();
     }
@@ -1105,6 +1144,16 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             takeScreenshot(Display.DEFAULT_DISPLAY, shotExec, new TakeScreenshotCallback() {
                 @Override
                 public void onSuccess(ScreenshotResult result) {
+                    long nowElapsed = SystemClock.elapsedRealtimeNanos();
+                    long nowUptime = SystemClock.uptimeMillis();
+                    long frameElapsed = nowElapsed;
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        try {
+                            long ts = result.getTimestamp();
+                            if (ts > 0L && ts <= nowElapsed) frameElapsed = ts;
+                        } catch (Throwable ignored) {}
+                    }
+                    long frameUptime = nowUptime - (nowElapsed - frameElapsed) / 1_000_000L;
                     Bitmap soft = null;
                     HardwareBuffer buffer = result.getHardwareBuffer();
                     try {
@@ -1121,12 +1170,14 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
                         try { if (buffer != null) buffer.close(); } catch (Exception ignored) {}
                     }
                     final Bitmap shot = soft;
-                    mainHandler.post(() -> deliverAim(gen, shot, 0));
+                    final long fUp = frameUptime;
+                    final long fEl = frameElapsed;
+                    mainHandler.post(() -> deliverAim(gen, shot, 0, fUp, fEl));
                 }
 
                 @Override
                 public void onFailure(int errorCode) {
-                    mainHandler.post(() -> deliverAim(gen, null, errorCode));
+                    mainHandler.post(() -> deliverAim(gen, null, errorCode, 0L, 0L));
                 }
             });
         } catch (RuntimeException ex) {
@@ -1144,7 +1195,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         scheduleAim(200);
     }
 
-    private void deliverAim(int gen, Bitmap shot, int error) {
+    private void deliverAim(int gen, Bitmap shot, int error, long frameUptime, long frameElapsed) {
         mainHandler.removeCallbacks(aimWatch);
         if (gen != aimGen || !aiming || running) {
             if (shot != null) shot.recycle();
@@ -1160,7 +1211,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
                 return;
             }
             aimProbes++;
-            if (aimProbes >= 3 && !aimSawPopup && !aimSawClock) {
+            if (aimProbes >= 6 && !aimSawPopup && !aimSawClock) {
                 abandonAim();
                 return;
             }
@@ -1174,7 +1225,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             aimLagMs = aimLagMs == 0 ? lag : (aimLagMs * 3 + lag) / 4;
         }
         try {
-            onAimBitmap(shot);
+            onAimBitmap(shot, frameUptime, frameElapsed);
         } catch (RuntimeException ex) {
             if (aiming && !running) scheduleAim(300);
         } finally {
@@ -1194,28 +1245,25 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         mainHandler.postDelayed(aimScan, delayMs);
     }
 
-    private void onAimBitmap(Bitmap bmp) {
+    private void onAimBitmap(Bitmap bmp, long frameUptime, long frameElapsed) {
+        if (frameElapsed <= 0L) {
+            frameElapsed = SystemClock.elapsedRealtimeNanos();
+            frameUptime = SystemClock.uptimeMillis();
+        }
         if (popupOpen(bmp)) {
             mainHandler.removeCallbacks(aimFire);
+            aimArmed = false;
+            pendingFingerElapsedNanos = 0L;
             aimSawPopup = true;
             aimLabel = "...";
             refreshMiniBar();
             long now = SystemClock.uptimeMillis();
-            if (!aimBackSent) {
-                aimBackSent = true;
-                aimBackTries = 1;
-                aimCalmUntil = now + 700;
-                performGlobalAction(GLOBAL_ACTION_BACK);
-                setStatus("Cierro el cartel. No toques.");
-                scheduleAim(440);
-            } else if (aimBackTries < 3 && now >= aimCalmUntil) {
+            if (aimBackTries < 2 && now >= aimCalmUntil) {
                 aimBackTries++;
-                aimCalmUntil = now + 800;
+                aimBackSent = true;
+                aimCalmUntil = now + 700L;
                 performGlobalAction(GLOBAL_ACTION_BACK);
                 scheduleAim(440);
-            } else if (aimBackTries >= 3 && now >= aimCalmUntil) {
-                setStatus("Cerrá el cartel del tesoro.");
-                scheduleAim(600);
             } else {
                 scheduleAim(250);
             }
@@ -1227,33 +1275,37 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         ClockHit clock = readClock(bmp);
         if (clock == null) {
             if (aimSawClock && aimLocked && aimDigit == 0) {
+                pendingFingerElapsedNanos = 0L;
                 fireAim();
                 return;
             }
-            if (aimSawClock && aimLocked && aimDigit == 1 && aimTickMs >= 780) {
-                long due = aimDigitAt + (aimTickMs - claimLeadMs());
-                if (SystemClock.uptimeMillis() >= due && SystemClock.uptimeMillis() >= aimCalmUntil) {
+            if (aimSawClock && aimLocked && aimDigit == 1 && aimTickMs >= 90 && aimDigitElapsedNanos > 0L) {
+                long target = aimDigitElapsedNanos + aimTickMs * 1_000_000L + (long) aimOffsetUs * 1000L;
+                long nowE = SystemClock.elapsedRealtimeNanos();
+                if (nowE + 5_000_000L >= target) {
+                    pendingFingerElapsedNanos = target > nowE ? target : 0L;
                     fireAim();
-                    return;
+                } else {
+                    armFinger(target);
+                    scheduleAim(40);
                 }
-                scheduleAim(40);
                 return;
             }
-            if (!aimSawClock) {
+            if (!aimSawClock && !aimSawPopup) {
                 aimProbes++;
-                int limit = aimSawPopup ? 8 : 2;
-                if (aimProbes >= limit) {
+                if (aimProbes >= 6) {
                     abandonAim();
                     return;
                 }
             }
             aimLabel = "...";
             refreshMiniBar();
-            scheduleAim(aimSawClock ? 80 : 100);
+            scheduleAim(aimSawClock ? 50 : 140);
             return;
         }
 
         aimSawClock = true;
+        if (clock.terminal) aimSeenTerminal = true;
         aimProbes = 0;
         float sx = 1f;
         float sy = 1f;
@@ -1267,15 +1319,6 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         }
         float geoX = clock.cx * sx;
         float geoY = (clock.bottom + bmp.getHeight() * 0.039f) * sy;
-        int[] lupa = clock.terminal ? findLupa(bmp, clock.cx, clock.bottom) : null;
-        if (lupa != null) {
-            float lx = lupa[0] * sx;
-            float ly = lupa[1] * sy;
-            if (Math.hypot(lx - geoX, ly - geoY) <= 40f * Math.max(sx, sy)) {
-                geoX = lx;
-                geoY = ly;
-            }
-        }
         boolean firstLock = !aimLocked;
         aimLocked = true;
         float dx = geoX - aimX;
@@ -1287,86 +1330,76 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         }
 
         int ones = clock.terminal ? clock.digit : -1;
-        long now = SystemClock.uptimeMillis();
-        long prevFrame = aimLastFrameAt;
-        aimLastFrameAt = now;
         if (ones >= 0 && ones != aimDigit) {
             if (aimDigit >= 0 && ones == aimDigit - 1) {
-                long dt = now - aimDigitAt;
-                // Solo un segundo real. Un intervalo corto dispararía antes del cero.
-                if (dt >= 880 && dt <= 1200) aimTickMs = 1000;
-                if (ones == 1) {
-                    long span = prevFrame > 0 ? now - prevFrame : 0;
-                    aimFlipSpan = (span >= 40 && span <= 350) ? span : 0;
-                }
+                long dt = frameUptime - aimDigitAt;
+                if (dt >= 90 && dt <= 1500) aimTickMs = dt;
+            }
+            if (ones != 1) {
+                aimArmed = false;
+                if (ones != 0) pendingFingerElapsedNanos = 0L;
+                mainHandler.removeCallbacks(aimFire);
             }
             aimPrevDigit = aimDigit;
             aimDigit = ones;
-            aimDigitAt = now;
+            aimDigitAt = frameUptime;
+            aimDigitElapsedNanos = frameElapsed;
         }
 
         if (ones == 0 && aimLocked) {
-            mainHandler.removeCallbacks(aimFire);
+            pendingFingerElapsedNanos = 0L;
+            aimArmed = false;
             fireAim();
             return;
         }
-        if (ones == 1 && aimLocked) {
-            aimLabel = "1";
-            refreshMiniBar();
-            if (now < aimCalmUntil || aimTickMs < 780) {
+        if (ones == 1 && aimLocked && aimTickMs >= 90 && aimTickMs <= 1500 && aimDigitElapsedNanos > 0L) {
+            long zeroElapsed = aimDigitElapsedNanos + aimTickMs * 1_000_000L;
+            if (frameElapsed >= zeroElapsed) {
+                aimArmed = false;
+                pendingFingerElapsedNanos = 0L;
+                aimTickMs = 0L;
+                mainHandler.removeCallbacks(aimFire);
+                aimLabel = "1";
+                refreshMiniBar();
                 scheduleAim(40);
                 return;
             }
-            long due = aimDigitAt + (aimTickMs - claimLeadMs());
-            mainHandler.removeCallbacks(aimFire);
-            if (now >= due) fireAim();
-            else {
-                mainHandler.postDelayed(aimFire, due - now);
-                scheduleAim(40);
-            }
+            aimLabel = "1";
+            refreshMiniBar();
+            armFinger(zeroElapsed + (long) aimOffsetUs * 1000L);
+            scheduleAim(40);
             return;
         }
-        if ((ones < 0 && aimDigit == 1 && aimTickMs >= 780) || ones == 2 || ones == 3) {
-            if (ones == 2 || ones == 3) {
-                mainHandler.removeCallbacks(aimFire);
-                aimLabel = Integer.toString(ones);
-            } else {
-                aimLabel = "1";
-                if (now >= aimCalmUntil) {
-                    long due = aimDigitAt + (aimTickMs - claimLeadMs());
-                    mainHandler.removeCallbacks(aimFire);
-                    if (now >= due) {
-                        fireAim();
-                        return;
-                    }
-                    mainHandler.postDelayed(aimFire, due - now);
-                }
-            }
+        if (ones == 1 || ones == 2 || ones == 3) {
+            aimLabel = Integer.toString(ones);
             refreshMiniBar();
             scheduleAim(40);
             return;
         }
-        mainHandler.removeCallbacks(aimFire);
+        if (!(aimArmed && aimDigit == 1)) mainHandler.removeCallbacks(aimFire);
         aimLabel = clock.terminal ? "ESPERO" : "··";
         refreshMiniBar();
-        scheduleAim(clock.terminal ? 70 : 380);
+        scheduleAim((clock.terminal || aimSeenTerminal) ? 40 : 280);
     }
 
-    /** Adelanto para que el toque caiga cerca de 0,13 s, dentro de 0,10–0,15 s. */
-    private int claimLeadMs() {
-        long lag = aimLagMs;
-        long half = (aimFlipSpan >= 40 && aimFlipSpan <= 350) ? aimFlipSpan / 2 : 0;
-        long lead = 0;
-        if (lag >= 25 && lag <= 320) lead = half + lag - 140;
-        if (lead < 0) lead = 0;
-        if (lead > 45) lead = 45;
-        return (int) lead;
+    /** Programa el primer dedo. El motor espera; los siguientes toques siguen a 39 ms. */
+    private void armFinger(long targetElapsed) {
+        pendingFingerElapsedNanos = targetElapsed;
+        if (aimArmed) return;
+        long nowE = SystemClock.elapsedRealtimeNanos();
+        long wakeIn = (targetElapsed - injectionLagMs * 1_000_000L - nowE) / 1_000_000L - 25L;
+        if (wakeIn <= 15L) {
+            fireAim();
+            return;
+        }
+        aimArmed = true;
+        mainHandler.removeCallbacks(aimFire);
+        mainHandler.postDelayed(aimFire, wakeIn);
     }
 
     private void onAimDue() {
         if (!aiming || running || !aimLocked) return;
         if (aimDigit != 1 && aimDigit != 0) return;
-        if (SystemClock.uptimeMillis() < aimCalmUntil) return;
         fireAim();
     }
 
@@ -1377,6 +1410,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         refreshMiniBar();
         aiming = false;
         aimGen++;
+        aimArmed = false;
         mainHandler.removeCallbacks(aimScan);
         mainHandler.removeCallbacks(aimFire);
         mainHandler.removeCallbacks(aimWatch);
@@ -1434,23 +1468,24 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
 
     /**
      * Reloj grande blanco. Solo 00:00:0X es terminal: 00:07:21 también termina en 1
-     * y disparar ahí abre el cartel minutos antes.
+     * y disparar ahí abre el cartel minutos antes. El reloj chico de abajo no entra.
      */
     private ClockHit readClock(Bitmap bmp) {
         int w = bmp.getWidth();
         int h = bmp.getHeight();
-        int y0 = (int) (h * 0.15f);
-        int y1 = (int) (h * 0.46f);
-        int x0 = (int) (w * 0.20f);
-        int x1 = (int) (w * 0.66f);
-        if (y1 <= y0 + 40 || x1 <= x0 + 40) return null;
+        int y0 = (int) (h * 0.12f);
+        int y1 = (int) (h * 0.42f);
+        int x0 = (int) (w * 0.10f);
+        int x1 = (int) (w * 0.88f);
+        if (y1 <= y0 + 20 || x1 <= x0 + 40) return null;
         int bw = x1 - x0;
         int bh = y1 - y0;
         int[] pix = new int[bw * bh];
         bmp.getPixels(pix, 0, bw, x0, y0, bw, bh);
         float scale = w / 1080f;
-        int minH = Math.round(34 * scale);
-        int maxH = Math.round(78 * scale);
+        int minH = Math.max(12, Math.round(14 * scale));
+        int maxH = Math.round(84 * scale);
+        int rowOn = Math.max(3, Math.round(4 * scale));
         int[] rows = new int[bh];
         for (int y = 0; y < bh; y++) {
             int c = 0;
@@ -1462,20 +1497,36 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         }
         ClockHit best = null;
         int s = -1;
+        int peak = 0;
+        int lowRun = 0;
         for (int i = 0; i < bh; i++) {
-            if (rows[i] > 8) {
-                if (s < 0) s = i;
-            } else if (s >= 0) {
-                if (i - s >= minH && i - s <= maxH) {
-                    ClockHit hit = clockInBand(pix, bw, s, i, scale);
-                    best = preferClock(best, hit);
+            int c = rows[i];
+            if (s < 0) {
+                if (c > rowOn) {
+                    s = i;
+                    peak = c;
+                    lowRun = 0;
                 }
+                continue;
+            }
+            if (c > peak) peak = c;
+            int floor = Math.max(rowOn, (int) (peak * 0.42f));
+            if (c < floor && (i - s) >= minH) {
+                lowRun++;
+                if (lowRun >= 3) {
+                    best = considerBand(best, pix, bw, rows, s, i - lowRun + 1, minH, maxH, scale);
+                    s = -1;
+                    lowRun = 0;
+                }
+                continue;
+            }
+            lowRun = 0;
+            if (c <= rowOn) {
+                best = considerBand(best, pix, bw, rows, s, i, minH, maxH, scale);
                 s = -1;
             }
         }
-        if (s >= 0 && bh - s >= minH && bh - s <= maxH) {
-            best = preferClock(best, clockInBand(pix, bw, s, bh, scale));
-        }
+        if (s >= 0) best = considerBand(best, pix, bw, rows, s, bh, minH, maxH, scale);
         if (best != null) {
             best.cx += x0;
             best.bottom += y0;
@@ -1483,20 +1534,59 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         return best;
     }
 
+    private ClockHit considerBand(ClockHit best, int[] pix, int bw, int[] rows, int a, int b,
+                                   int minH, int maxH, float scale) {
+        if (b - a < minH) return best;
+        int jumpAt = -1;
+        int jump = 0;
+        int lo = a + Math.max(8, Math.round(10 * scale));
+        int hi = b - minH;
+        int need = Math.round(14 * scale);
+        for (int i = Math.max(lo, 1); i < Math.max(lo, hi); i++) {
+            int prev = rows[i - 1];
+            int cur = rows[i];
+            if (prev > 0 && cur - prev >= need && cur >= prev * 1.6f && (cur - prev) > jump) {
+                jump = cur - prev;
+                jumpAt = i;
+            }
+        }
+        if (jumpAt < 0) return preferClock(best, bandHit(pix, bw, rows, a, b, minH, maxH, scale));
+        if (jumpAt - a >= minH) best = preferClock(best, bandHit(pix, bw, rows, a, jumpAt, minH, maxH, scale));
+        return preferClock(best, bandHit(pix, bw, rows, jumpAt, b, minH, maxH, scale));
+    }
+
+    private ClockHit bandHit(int[] pix, int bw, int[] rows, int a, int b, int minH, int maxH, float scale) {
+        int rowOn = Math.max(3, Math.round(4 * scale));
+        int mx = 0;
+        for (int i = a; i < b; i++) if (rows[i] > mx) mx = rows[i];
+        int thr = Math.max(rowOn, (int) (mx * 0.35f));
+        int lo = a;
+        while (lo < b && rows[lo] < thr) lo++;
+        int hi = b;
+        while (hi > lo && rows[hi - 1] < thr) hi--;
+        if (hi - lo < minH) {
+            lo = a;
+            hi = b;
+        }
+        if (hi - lo < minH || hi - lo > maxH) return null;
+        return clockInBand(pix, bw, lo, hi, scale);
+    }
+
+    /** El reloj grande gana aunque un reloj chico parezca terminal. */
     private static ClockHit preferClock(ClockHit best, ClockHit hit) {
         if (hit == null) return best;
         if (best == null) return hit;
-        if (hit.terminal != best.terminal) return hit.terminal ? hit : best;
         if (hit.med != best.med) return hit.med > best.med ? hit : best;
+        if (hit.terminal != best.terminal) return hit.terminal ? hit : best;
         return hit.score < best.score ? hit : best;
     }
 
     private ClockHit clockInBand(int[] pix, int bw, int by0, int by1, float scale) {
         int bh = by1 - by0;
-        int ink = Math.max(3, bh / 10);
-        int minW = Math.max(3, Math.round(4 * scale));
-        int[] raw0 = new int[32];
-        int[] raw1 = new int[32];
+        int ink = Math.max(2, bh / 12);
+        int minW = Math.max(2, Math.round(3 * scale));
+        int[] raw0 = new int[64];
+        int[] raw1 = new int[64];
         int rn = 0;
         int run = -1;
         for (int x = 0; x < bw; x++) {
@@ -1507,7 +1597,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             boolean on = c >= ink;
             if (on && run < 0) run = x;
             if (!on && run >= 0) {
-                if (rn < 32 && x - run >= minW) {
+                if (rn < 64 && x - run >= minW) {
                     raw0[rn] = run;
                     raw1[rn] = x;
                     rn++;
@@ -1515,24 +1605,28 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
                 run = -1;
             }
         }
-        if (run >= 0 && rn < 32 && bw - run >= minW) {
+        if (run >= 0 && rn < 64 && bw - run >= minW) {
             raw0[rn] = run;
             raw1[rn] = bw;
             rn++;
         }
-        int gapMerge = Math.round(10 * scale);
-        int narrow = Math.round(22 * scale);
-        int[] g0 = new int[24];
-        int[] g1 = new int[24];
+        int speck = Math.round(14 * scale);
+        int combinedMax = Math.round(42 * scale);
+        int[] g0 = new int[64];
+        int[] g1 = new int[64];
         int gc = 0;
-        for (int i = 0; i < rn && gc < 24; i++) {
+        for (int i = 0; i < rn && gc < 64; i++) {
             int a = raw0[i];
             int b = raw1[i];
             if (gc > 0) {
                 int gap = a - g1[gc - 1];
                 int w1 = g1[gc - 1] - g0[gc - 1];
                 int w2 = b - a;
-                if (gap <= gapMerge && w1 < narrow && w2 < narrow) {
+                if (gap >= 0 && gap <= 1 && w1 < speck && w2 < speck) {
+                    g1[gc - 1] = b;
+                    continue;
+                }
+                if (gap >= 0 && gap <= 1 && Math.min(w1, w2) < speck && (w1 + w2) <= combinedMax) {
                     g1[gc - 1] = b;
                     continue;
                 }
@@ -1541,32 +1635,56 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             g1[gc] = b;
             gc++;
         }
-        int gapMax = Math.round(22 * scale);
-        int medMin = Math.round(18 * scale);
+        // El 2 del rayo se parte. Solo se pega un cabo angosto; los dos puntos no entran.
+        int stubGap = Math.max(2, Math.round(6 * scale));
+        int stubW = Math.round(12 * scale);
+        int stubSpan = Math.round(58 * scale);
+        int[] s0 = new int[64];
+        int[] s1 = new int[64];
+        int sc = 0;
+        for (int i = 0; i < gc && sc < 64; i++) {
+            int a = g0[i];
+            int b = g1[i];
+            if (sc > 0) {
+                int gap = a - s1[sc - 1];
+                int leftW = s1[sc - 1] - s0[sc - 1];
+                int span = b - s0[sc - 1];
+                if (gap >= 2 && gap <= stubGap && leftW <= stubW && span <= stubSpan) {
+                    s1[sc - 1] = b;
+                    continue;
+                }
+            }
+            s0[sc] = a;
+            s1[sc] = b;
+            sc++;
+        }
+        int gapMax = Math.round(28 * scale);
+        int medMin = Math.max(16, Math.round(18 * scale));
         ClockHit best = null;
-        for (int i = 0; i + 7 < gc; i++) {
+        for (int i = 0; i + 7 < sc; i++) {
             boolean ok = true;
             for (int k = 0; k < 7; k++) {
-                int gap = g0[i + k + 1] - g1[i + k];
+                int gap = s0[i + k + 1] - s1[i + k];
                 if (gap < 1 || gap > gapMax) { ok = false; break; }
             }
             if (!ok) continue;
             int[] widths = new int[8];
-            for (int k = 0; k < 8; k++) widths[k] = g1[i + k] - g0[i + k];
+            for (int k = 0; k < 8; k++) widths[k] = s1[i + k] - s0[i + k];
             int[] sorted = widths.clone();
             Arrays.sort(sorted);
             int med = sorted[4];
             if (med < medMin) continue;
-            if (widths[2] >= med * 0.7f || widths[5] >= med * 0.7f) continue;
-            int[] f0 = glyphFeat(pix, bw, g0[i], g1[i], by0, by1);
+            float colonLimit = med * 0.72f;
+            if (widths[2] >= colonLimit || widths[5] >= colonLimit) continue;
+            int[] f0 = glyphFeat(pix, bw, s0[i], s1[i], by0, by1);
             if (digitDistance(f0, 0) > 22) continue;
             boolean terminal = true;
             int[] idx = {1, 3, 4, 6};
             for (int k : idx) {
-                int[] fk = glyphFeat(pix, bw, g0[i + k], g1[i + k], by0, by1);
+                int[] fk = glyphFeat(pix, bw, s0[i + k], s1[i + k], by0, by1);
                 if (digitDistance(fk, 0) > 22) { terminal = false; break; }
             }
-            int[] last = glyphFeat(pix, bw, g0[i + 7], g1[i + 7], by0, by1);
+            int[] last = glyphFeat(pix, bw, s0[i + 7], s1[i + 7], by0, by1);
             int bestD = -1;
             int bestS = 999;
             int second = 999;
@@ -1581,9 +1699,11 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
                 }
             }
             int digit = -1;
+            int onesW = widths[7];
             if (bestD >= 0 && bestS <= 18 && second - bestS >= 10) digit = bestD;
+            else if (bestD == 1 && onesW * 100 < med * 78 && bestS <= 28 && second - bestS >= 8) digit = 1;
             ClockHit hit = new ClockHit();
-            hit.cx = (g0[i] + g1[i + 7]) / 2;
+            hit.cx = (s0[i] + s1[i + 7]) / 2;
             hit.bottom = by1;
             hit.digit = digit;
             hit.terminal = terminal;
