@@ -32,8 +32,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * v1.20 — ▶ cierra el cartel, pone el ⊕ en la lupa y suelta el toque
- * justo después del cero, entre 0,10 s y 0,15 s. Los toques siguen a 39 ms.
+ * v1.21 — ▶ toca ya, 10 segundos, donde está el ⊕.
+ * A la velocidad pedida, y no más rápido de lo que el juego separa (39 ms).
  */
 public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final String PREFS = "gabriel_autoclicker";
@@ -274,7 +274,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = label("GA v1.20", 14, Color.WHITE);
+        TextView title = label("GA v1.21", 14, Color.WHITE);
         title.setTypeface(null, 1);
         header.addView(title);
         TextView drag = label("   ⇕ ARRASTRAR", 9, Color.rgb(178, 168, 205));
@@ -383,7 +383,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         collapseLp.topMargin = dp(5);
         panel.addView(collapse, collapseLp);
 
-        rateText = label("▶ cierra el cartel, apunta la lupa y toca justo después del cero. Los toques siguen a 39 ms.", 9, Color.rgb(170, 170, 180));
+        rateText = label("▶ toca 10 s donde está el ⊕. La velocidad es la que marques; el juego no separa menos de 39 ms.", 9, Color.rgb(170, 170, 180));
         rateText.setPadding(0, dp(5), 0, 0);
         panel.addView(rateText);
 
@@ -477,7 +477,20 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private void toggleRun() {
         if (running) stopClicking("Detenido");
         else if (aiming) cancelAim("Cancelado");
-        else beginAim();
+        else startAtCrosshair();
+    }
+
+    /** Diez segundos en el ⊕. Sin búsqueda, sin espera, sin mover la diana. */
+    private void startAtCrosshair() {
+        if (target == null || targetParams == null) {
+            if (rateText != null) rateText.setText("Primero poné el ⊕.");
+            return;
+        }
+        saveTargetCenter();
+        float x = targetParams.x + targetParams.width / 2f;
+        float y = targetParams.y + targetParams.height / 2f;
+        gamePace = true;
+        startClickingAt(x, y, 10_000);
     }
 
     private void startClicking() {
@@ -526,6 +539,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
 
     private void stopClicking(final String message) {
         running = false;
+        gamePace = false;
         aiming = false;
         aimGen++;
         aimClaim = false;
@@ -748,7 +762,10 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         return new BuiltBatch(gesture, startOrdinal, count, rel, fingerUpRel, lastGap);
     }
 
+    private boolean gamePace;
+
     private int gapFor(long absTime, int ordinal) {
+        if (gamePace) return Math.max(intervalMs, LASTZ_STABLE_MS);
         if (!smartMode) return intervalMs;
         if (intervalMs == 40 && rushAt(absTime)) return LASTZ_STABLE_MS;
         return Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS));
@@ -793,6 +810,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private String cadenceLabel() {
+        if (gamePace) return Math.max(intervalMs, LASTZ_STABLE_MS) + " ms";
         if (smartMode && intervalMs == 40 && smartRushActive()) return "39 ms";
         if (smartMode && intervalMs == 40) return "40 ms";
         int gap = smartMode ? Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS)) : intervalMs;
@@ -815,11 +833,8 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             }
             return;
         }
-        String mode = smartMode ? (smartRushActive() ? "I⚡" : "I") : "R";
-        int shown = intervalMs;
-        if (smartMode && !(intervalMs == 40 && smartRushActive())) {
-            shown = Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS));
-        }
+        String mode = smartMode ? "I" : "R";
+        int shown = Math.max(intervalMs, LASTZ_STABLE_MS);
         miniBar.setText(running ? ("VA " + shown) : ("G " + shown + "ms " + mode));
         miniBar.setTextColor(running ? Color.rgb(170, 255, 190) : Color.WHITE);
         if (miniStart != null) {
