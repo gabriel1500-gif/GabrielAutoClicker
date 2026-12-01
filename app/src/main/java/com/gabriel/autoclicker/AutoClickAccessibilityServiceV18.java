@@ -32,8 +32,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * v1.21 — ▶ toca ya, 10 segundos, donde está el ⊕.
- * A la velocidad pedida, y no más rápido de lo que el juego separa (39 ms).
+ * v1.22 — ▶ toca 10 segundos donde está el ⊕, cada 20 ms.
+ * El 39 ms quedaba corto de ritmo: el intervalo del ▶ ahora es menor.
  */
 public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final String PREFS = "gabriel_autoclicker";
@@ -46,8 +46,10 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final String KEY_TARGET_ENABLED = "target_enabled";
 
     private static final long SMART_RUSH_WINDOW_MS = 10000L;
-    /** Por debajo de esto Last Z apaga el highlight aunque Android inyecte todo. */
+    /** Por debajo de esto el modo inteligente deja de separar toques. El ▶ no usa este piso. */
     private static final int LASTZ_STABLE_MS = 39;
+    /** ▶: más junto que 39. 6 ms de contacto y ~14 ms de suelta. */
+    private static final int CROSSHAIR_GAP_MS = 20;
     private static final int TREASURE_BURST_MS = 800;
     /** 0–7 y 9 del reloj grande. El 8 no está: un 8 dudoso no se dispara. */
     private static final int[][] DIGIT = {
@@ -274,7 +276,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = label("GA v1.21", 14, Color.WHITE);
+        TextView title = label("GA v1.22", 14, Color.WHITE);
         title.setTypeface(null, 1);
         header.addView(title);
         TextView drag = label("   ⇕ ARRASTRAR", 9, Color.rgb(178, 168, 205));
@@ -383,7 +385,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         collapseLp.topMargin = dp(5);
         panel.addView(collapse, collapseLp);
 
-        rateText = label("▶ toca 10 s donde está el ⊕. La velocidad es la que marques; el juego no separa menos de 39 ms.", 9, Color.rgb(170, 170, 180));
+        rateText = label("▶ toca 10 s donde está el ⊕, cada 20 ms.", 9, Color.rgb(170, 170, 180));
         rateText.setPadding(0, dp(5), 0, 0);
         panel.addView(rateText);
 
@@ -765,7 +767,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private boolean gamePace;
 
     private int gapFor(long absTime, int ordinal) {
-        if (gamePace) return Math.max(intervalMs, LASTZ_STABLE_MS);
+        if (gamePace) return CROSSHAIR_GAP_MS;
         if (!smartMode) return intervalMs;
         if (intervalMs == 40 && rushAt(absTime)) return LASTZ_STABLE_MS;
         return Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS));
@@ -792,13 +794,11 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private int tapDurationMs(int gap) {
-        // 12 ms de contacto deja ~26 ms de suelta en 38–39. Esa suelta es la que
-        // en los videos separó un click del siguiente. Más contacto achica la
-        // suelta y Last Z vuelve a fusionar. Por debajo de 38, se acorta el
-        // contacto (nunca la suelta) para no pegar el UP al DOWN que sigue.
+        // En 38–39 el contacto es 12 ms y la suelta ~26 ms.
+        // En el ▶ (20 ms) el contacto baja a 6 ms y la suelta queda en ~14 ms.
         if (gap >= 38 && gap <= 50) return 12;
         if (gap >= 30) return Math.max(8, gap - 26);
-        if (gap >= 20) return 10;
+        if (gap >= 20) return Math.max(4, gap - 14);
         if (gap >= 12) return 8;
         if (gap >= 6) return Math.max(3, gap / 2);
         if (gap <= 1) return 1;
@@ -810,7 +810,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private String cadenceLabel() {
-        if (gamePace) return Math.max(intervalMs, LASTZ_STABLE_MS) + " ms";
+        if (gamePace) return CROSSHAIR_GAP_MS + " ms";
         if (smartMode && intervalMs == 40 && smartRushActive()) return "39 ms";
         if (smartMode && intervalMs == 40) return "40 ms";
         int gap = smartMode ? Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS)) : intervalMs;
@@ -834,7 +834,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             return;
         }
         String mode = smartMode ? "I" : "R";
-        int shown = Math.max(intervalMs, LASTZ_STABLE_MS);
+        int shown = CROSSHAIR_GAP_MS;
         miniBar.setText(running ? ("VA " + shown) : ("G " + shown + "ms " + mode));
         miniBar.setTextColor(running ? Color.rgb(170, 255, 190) : Color.WHITE);
         if (miniStart != null) {
