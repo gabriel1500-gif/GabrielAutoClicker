@@ -32,8 +32,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * v1.23 — ▶ toca 10 segundos donde está el ⊕, cada 39 ms.
- * A 20 ms el juego pega los toques y no los cuenta.
+ * v1.24 — ▶ toca 10 segundos donde está el ⊕, cada 32 ms.
+ * El dedo sigue arriba 26 ms (si sube antes, Last Z pega los toques).
+ * El contacto baja de 12 ms a 6 ms, y por eso el siguiente toque entra antes.
  */
 public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final String PREFS = "gabriel_autoclicker";
@@ -46,10 +47,11 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final String KEY_TARGET_ENABLED = "target_enabled";
 
     private static final long SMART_RUSH_WINDOW_MS = 10000L;
-    /** Por debajo de esto Last Z pega los toques y no los cuenta. */
+    /** Por debajo de ~26 ms de dedo arriba Last Z pega los toques y no los cuenta. */
     private static final int LASTZ_STABLE_MS = 39;
-    /** ▶ usa el mismo ritmo que el juego sí separa. */
-    private static final int CROSSHAIR_GAP_MS = LASTZ_STABLE_MS;
+    /** ▶: 6 ms abajo + 26 ms arriba. Más junto que 39, misma suelta que el juego separa. */
+    private static final int CROSSHAIR_GAP_MS = 32;
+    private static final int CROSSHAIR_TAP_MS = 6;
     private static final int TREASURE_BURST_MS = 800;
     /** 0–7 y 9 del reloj grande. El 8 no está: un 8 dudoso no se dispara. */
     private static final int[][] DIGIT = {
@@ -276,7 +278,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = label("GA v1.23", 14, Color.WHITE);
+        TextView title = label("GA v1.24", 14, Color.WHITE);
         title.setTypeface(null, 1);
         header.addView(title);
         TextView drag = label("   ⇕ ARRASTRAR", 9, Color.rgb(178, 168, 205));
@@ -385,7 +387,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         collapseLp.topMargin = dp(5);
         panel.addView(collapse, collapseLp);
 
-        rateText = label("▶ toca 10 s donde está el ⊕, cada 39 ms. Más rápido el juego no lo cuenta.", 9, Color.rgb(170, 170, 180));
+        rateText = label("▶ toca 10 s donde está el ⊕, cada 32 ms.", 9, Color.rgb(170, 170, 180));
         rateText.setPadding(0, dp(5), 0, 0);
         panel.addView(rateText);
 
@@ -794,8 +796,10 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private int tapDurationMs(int gap) {
-        // 12 ms de contacto deja ~26 ms de suelta en 38–39. Esa suelta es la que
-        // separa un click del siguiente. Más rápido, Last Z los pega.
+        // En ▶ el contacto es 6 ms y la suelta queda en 26 ms.
+        // Bajar la suelta (como a 20 ms) hace que Last Z pegue los toques.
+        if (gamePace) return CROSSHAIR_TAP_MS;
+        // 12 ms de contacto deja ~26 ms de suelta en 38–39.
         if (gap >= 38 && gap <= 50) return 12;
         if (gap >= 30) return Math.max(8, gap - 26);
         if (gap >= 20) return 10;
