@@ -32,8 +32,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * v1.29 — ▶ toca 10 segundos donde está el ⊕, a 26,5 por segundo.
- * El hueco alterna 37 y 38 ms (promedio 37,7) para que no salga 27/s.
+ * v1.30 — ▶ toca 10 segundos donde está el ⊕.
+ * Entre toque y toque alterna 26 ms y 25 ms (25,5–26).
  */
 public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final String PREFS = "gabriel_autoclicker";
@@ -48,9 +48,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final long SMART_RUSH_WINDOW_MS = 10000L;
     /** Por debajo de ~26 ms de dedo arriba Last Z pega los toques y no los cuenta. */
     private static final int LASTZ_STABLE_MS = 39;
-    /** ▶: 26,5 toques por segundo. 6 ms abajo. */
-    private static final double CROSSHAIR_PER_SEC = 26.5;
-    private static final int CROSSHAIR_TAP_MS = 6;
+    /** ▶: 26 ms y 25 ms, uno y uno. */
     private static final int TREASURE_BURST_MS = 800;
     /** 0–7 y 9 del reloj grande. El 8 no está: un 8 dudoso no se dispara. */
     private static final int[][] DIGIT = {
@@ -277,7 +275,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = label("GA v1.29", 14, Color.WHITE);
+        TextView title = label("GA v1.30", 14, Color.WHITE);
         title.setTypeface(null, 1);
         header.addView(title);
         TextView drag = label("   ⇕ ARRASTRAR", 9, Color.rgb(178, 168, 205));
@@ -386,7 +384,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         collapseLp.topMargin = dp(5);
         panel.addView(collapse, collapseLp);
 
-        rateText = label("▶ toca 10 s donde está el ⊕, a 26,5 por segundo.", 9, Color.rgb(170, 170, 180));
+        rateText = label("▶ toca 10 s donde está el ⊕, cada 25,5–26 ms.", 9, Color.rgb(170, 170, 180));
         rateText.setPadding(0, dp(5), 0, 0);
         panel.addView(rateText);
 
@@ -775,10 +773,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private int crosshairGapMs(int ordinal) {
-        long t0 = Math.round(ordinal * (1000.0 / CROSSHAIR_PER_SEC));
-        long t1 = Math.round((ordinal + 1L) * (1000.0 / CROSSHAIR_PER_SEC));
-        int gap = (int) (t1 - t0);
-        return gap < 1 ? 1 : gap;
+        return (ordinal & 1) == 0 ? 26 : 25;
     }
 
     private boolean rushAt(long absTime) {
@@ -802,9 +797,8 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private int tapDurationMs(int gap) {
-        // En ▶ el contacto es 6 ms. El hueco es 37 o 38, así que la suelta queda en 31 o 32.
-        // Bajar la suelta (como a 20 ms) hace que Last Z pegue los toques.
-        if (gamePace) return CROSSHAIR_TAP_MS;
+        // En ▶ el hueco es 26 o 25. El contacto es corto para que el dedo llegue a soltarse.
+        if (gamePace) return Math.max(3, gap - 21);
         // 12 ms de contacto deja ~26 ms de suelta en 38–39.
         if (gap >= 38 && gap <= 50) return 12;
         if (gap >= 30) return Math.max(8, gap - 26);
@@ -820,7 +814,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private String cadenceLabel() {
-        if (gamePace) return "26,5/s";
+        if (gamePace) return "25,5–26 ms";
         if (smartMode && intervalMs == 40 && smartRushActive()) return "39 ms";
         if (smartMode && intervalMs == 40) return "40 ms";
         int gap = smartMode ? Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS)) : intervalMs;
@@ -844,7 +838,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             return;
         }
         String mode = smartMode ? "I" : "R";
-        miniBar.setText(running ? "VA 26.5" : ("G 26.5 " + mode));
+        miniBar.setText(running ? "VA 26" : ("G 26ms " + mode));
         miniBar.setTextColor(running ? Color.rgb(170, 255, 190) : Color.WHITE);
         if (miniStart != null) {
             miniStart.setText(running ? "■" : "▶");
@@ -854,7 +848,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
 
     private void refreshIntervalText() {
         if (intervalText == null) return;
-        intervalText.setText("26,5/s");
+        intervalText.setText("25,5–26 ms");
     }
 
     private void refreshDurationText() {
