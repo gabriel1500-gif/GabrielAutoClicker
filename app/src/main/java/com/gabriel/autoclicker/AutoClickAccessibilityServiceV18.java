@@ -32,7 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * v1.35 — ▶ 10 segundos en el ⊕. 278 toques: un toque cada 36,0 ms.
+ * v1.36 — ▶ 10 segundos en el ⊕. 277 toques: un toque cada 36,1 ms.
  */
 public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final String PREFS = "gabriel_autoclicker";
@@ -47,8 +47,8 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     private static final long SMART_RUSH_WINDOW_MS = 10000L;
     /** Por debajo de ~26 ms de dedo arriba Last Z pega los toques y no los cuenta. */
     private static final int LASTZ_STABLE_MS = 39;
-    /** ▶: 278 toques en 10 s. Promedio 10000/278 ms. 6 ms abajo, ~30 ms arriba. */
-    private static final int CROSSHAIR_TAPS = 278;
+    /** ▶: 277 toques en 10 s. Promedio 10000/277 ms. 6 ms abajo, ~30 ms arriba. */
+    private static final int CROSSHAIR_TAPS = 277;
     private static final double CROSSHAIR_GAP_MS = 10000.0 / CROSSHAIR_TAPS;
     private static final int TREASURE_BURST_MS = 800;
     /** 0–7 y 9 del reloj grande. El 8 no está: un 8 dudoso no se dispara. */
@@ -276,7 +276,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = label("GA v1.35", 14, Color.WHITE);
+        TextView title = label("GA v1.36", 14, Color.WHITE);
         title.setTypeface(null, 1);
         header.addView(title);
         TextView drag = label("   ⇕ ARRASTRAR", 9, Color.rgb(178, 168, 205));
@@ -385,7 +385,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
         collapseLp.topMargin = dp(5);
         panel.addView(collapse, collapseLp);
 
-        rateText = label("▶ 10 s en el ⊕. 278 toques, cada 36,0 ms.", 9, Color.rgb(170, 170, 180));
+        rateText = label("▶ 10 s en el ⊕. 277 toques, cada 36,1 ms.", 9, Color.rgb(170, 170, 180));
         rateText.setPadding(0, dp(5), 0, 0);
         panel.addView(rateText);
 
@@ -818,7 +818,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
     }
 
     private String cadenceLabel() {
-        if (gamePace) return "36,0 ms";
+        if (gamePace) return "36,1 ms";
         if (smartMode && intervalMs == 40 && smartRushActive()) return "39 ms";
         if (smartMode && intervalMs == 40) return "40 ms";
         int gap = smartMode ? Math.max(intervalMs, Math.max(frameFloorMs, LASTZ_STABLE_MS)) : intervalMs;
@@ -842,7 +842,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
             return;
         }
         String mode = smartMode ? "I" : "R";
-        miniBar.setText(running ? "VA 36.0" : ("G 36.0ms " + mode));
+        miniBar.setText(running ? "VA 36.1" : ("G 36.1ms " + mode));
         miniBar.setTextColor(running ? Color.rgb(170, 255, 190) : Color.WHITE);
         if (miniStart != null) {
             miniStart.setText(running ? "■" : "▶");
@@ -852,7 +852,7 @@ public class AutoClickAccessibilityServiceV18 extends AccessibilityService {
 
     private void refreshIntervalText() {
         if (intervalText == null) return;
-        intervalText.setText("36,0 ms · 278/10s");
+        intervalText.setText("36,1 ms · 277/10s");
     }
 
     private void refreshDurationText() {
