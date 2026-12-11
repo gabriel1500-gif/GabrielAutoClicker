@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
         root.setPadding(dp(20), dp(20), dp(20), dp(20));
         root.setBackgroundColor(Color.rgb(16, 17, 20));
 
-        TextView title = text("Gabriel AutoClicker v1.39", 28, Color.WHITE);
+        TextView title = text("Gabriel AutoClicker v1.40", 28, Color.WHITE);
         title.setTypeface(null, 1);
         root.addView(title);
 
@@ -142,7 +142,7 @@ public class MainActivity extends Activity {
         });
         addWithTopMargin(root, hide, 10);
 
-        TextView notes = text("v1.39: ▶ 10 segundos en el ⊕. 274 toques, cada 36,5 ms.", 14, Color.rgb(175,175,185));
+        TextView notes = text("v1.40: ▶ 10 segundos en el ⊕. 273 toques, cada 36,6 ms.", 14, Color.rgb(175,175,185));
         notes.setPadding(0, dp(22), 0, 0);
         root.addView(notes);
 
